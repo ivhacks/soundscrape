@@ -11,11 +11,6 @@ from album_search import most_famous_artist
 
 PRINT_CURL_COMMANDS = False
 
-with open(os.environ.get("SOUNDSCRAPE_SECRETS_PATH", "secrets.yaml"), "r") as f:
-    config = yaml.safe_load(f)
-    client_id = config["spotify_client_id"]
-    client_secret = config["spotify_client_secret"]
-
 
 def optinally_print_curl_command(url, headers=None, data=None):
     if not PRINT_CURL_COMMANDS:
@@ -53,6 +48,11 @@ def optinally_print_curl_command(url, headers=None, data=None):
 
 
 def get_token() -> str:
+    with open(os.environ.get("SOUNDSCRAPE_SECRETS_PATH", "secrets.yaml"), "r") as f:
+        config = yaml.safe_load(f)
+        client_id = config["spotify_client_id"]
+        client_secret = config["spotify_client_secret"]
+
     auth_string = f"{client_id}:{client_secret}"
     auth_bytes = auth_string.encode()
     auth_base64 = b64encode(auth_bytes).decode()

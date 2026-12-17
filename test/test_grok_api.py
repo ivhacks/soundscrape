@@ -7,15 +7,17 @@ import pytest
 import yaml
 
 
-with open(os.environ.get("SOUNDSCRAPE_SECRETS_PATH", "secrets.yaml"), "r") as f:
-    config = yaml.safe_load(f)
-    xai_api_key = config["xai_api_key"]
+def _get_grok_client() -> OpenAI:
+    with open(os.environ.get("SOUNDSCRAPE_SECRETS_PATH", "secrets.yaml"), "r") as f:
+        config = yaml.safe_load(f)
+        xai_api_key = config["xai_api_key"]
+    return OpenAI(api_key=xai_api_key, base_url="https://api.x.ai/v1")
 
 
 @pytest.mark.xdist_group(name="grok_api")
 class GrokApiTests(TestCase):
     def test_basic(self):
-        client = OpenAI(api_key=xai_api_key, base_url="https://api.x.ai/v1")
+        client = _get_grok_client()
 
         response = client.responses.create(
             model="grok-4.5",
@@ -24,7 +26,7 @@ class GrokApiTests(TestCase):
         self.assertTrue(len(response.output_text) > 0)
 
     def test_image_comprehension(self):
-        client = OpenAI(api_key=xai_api_key, base_url="https://api.x.ai/v1")
+        client = _get_grok_client()
 
         with open("test/cat.jpg", "rb") as f:
             image_b64 = base64.b64encode(f.read()).decode("utf-8")

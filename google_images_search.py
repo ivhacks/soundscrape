@@ -25,10 +25,6 @@ from stealth_driver import create_stealth_driver
 from temp_host import upload_temp_image
 
 
-with open(os.environ.get("SOUNDSCRAPE_SECRETS_PATH", "secrets.yaml"), "r") as f:
-    config = yaml.safe_load(f)
-    SERPAPI_API_KEY = config["serpapi_api_key"]
-
 HEADLESS = True
 # lens results are mostly sites we can't fetch, so we look at all of them
 # but only try the first few links from each site
@@ -37,8 +33,12 @@ MAX_LINKS_PER_SITE = 3
 
 def serpapi_reverse_image(url: str, num_results: int) -> List[str]:
     # google reverse image is dead/empty; lens exact matches is the replacement
+    with open(os.environ.get("SOUNDSCRAPE_SECRETS_PATH", "secrets.yaml"), "r") as f:
+        config = yaml.safe_load(f)
+        serpapi_api_key = config["serpapi_api_key"]
+
     params = {
-        "api_key": SERPAPI_API_KEY,
+        "api_key": serpapi_api_key,
         "engine": "google_lens",
         "url": url,
         "type": "exact_matches",

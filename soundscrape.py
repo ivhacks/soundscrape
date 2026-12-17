@@ -558,7 +558,22 @@ def process_file(
         shutil.rmtree(work, ignore_errors=True)
 
 
+def print_usage():
+    print("Usage: soundscrape <file.mp3|file.flac>")
+    print("       soundscrape <input_dir> <output_dir>")
+    print("       soundscrape --noaudio <input_dir> <output_dir>")
+    print("       soundscrape --lyrics <artist> <title>")
+    print("       optional: --all-artists  or  --all-features")
+    print("       optional: --agentic (pick cover art on stdin, no GUI)")
+    print("       optional: --artist <a> --title <t> (single file only, override tags)")
+    print("       optional: --soundcloud <url> (single file only, adds its cover art)")
+
+
 if __name__ == "__main__":
+    if "--help" in sys.argv[1:] or "-h" in sys.argv[1:]:
+        print_usage()
+        sys.exit(0)
+
     if len(sys.argv) >= 2 and sys.argv[1] == "--lyrics":
         if len(sys.argv) < 4:
             print("Usage: soundscrape --lyrics <artist> <title>")
@@ -620,16 +635,5 @@ if __name__ == "__main__":
         ):
             main(paths[0], paths[1], credit_mode=credit_mode, agentic=agentic)
         else:
-            print("Usage: soundscrape <file.mp3|file.flac>")
-            print("       soundscrape <input_dir> <output_dir>")
-            print("       soundscrape --noaudio <input_dir> <output_dir>")
-            print("       soundscrape --lyrics <artist> <title>")
-            print("       optional: --all-artists  or  --all-features")
-            print("       optional: --agentic (pick cover art on stdin, no GUI)")
-            print(
-                "       optional: --artist <a> --title <t> (single file only, override tags)"
-            )
-            print(
-                "       optional: --soundcloud <url> (single file only, adds its cover art)"
-            )
+            print_usage()
             sys.exit(1)

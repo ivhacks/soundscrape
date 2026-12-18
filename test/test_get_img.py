@@ -1,5 +1,6 @@
 from io import BytesIO
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
 from PIL import Image
 import pytest
@@ -139,3 +140,65 @@ class GetImageTests(TestCase):
         with open("test/test_art/knock2_nolimit.jpg", "rb") as f:
             expected = f.read()
         self.assertLessEqual(image_difference(result, expected), 2)
+
+
+class SpotifyOembedTests(TestCase):
+    """offline checks for oembed responses without a usable thumbnail"""
+
+    link = "https://open.spotify.com/track/2zlDtXQorGWTSTyxuZvOxM"
+    thumb = "https://image-cdn-fa.spotifycdn.com/image/ab67616d00001e027b3e13a4e21a128c0d04c789"
+
+    @staticmethod
+    def _response(status=200, payload=None, text="", content=b""):
+        resp = Mock()
+        resp.ok = status == 200
+        resp.status_code = status
+        resp.text = text
+        resp.content = content
+        if payload is None:
+            resp.json.side_effect = ValueError("no json")
+        else:
+            resp.json.return_value = payload
+        return resp
+
+    def test_oembed_thumbnail(self):
+        responses = [
+            self._response(
+                payload={"title": "dance or dead", "thumbnail_url": self.thumb}
+            ),
+            self._response(content=b"cover"),
+        ]
+        with patch("get_img_spotify.requests.get", side_effect=responses) as get:
+            self.assertEqual(get_image_spotify(self.link), b"cover")
+        self.assertEqual(
+            get.call_args_list[1].args[0],
+            "https://i.scdn.co/image/ab67616d000082c17b3e13a4e21a128c0d04c789",
+        )
+
+    def test_missing_thumbnail_falls_back_to_embed_page(self):
+        embed = '<script>{"sources":[{"url":"https://image-cdn-fa.spotifycdn.com/image/ab67616d00001e027b3e13a4e21a128c0d04c789"}]}</script>'
+        responses = [
+            self._response(payload={"title": "dance or dead"}),
+            self._response(text=embed),
+            self._response(content=b"cover"),
+        ]
+        with patch("get_img_spotify.requests.get", side_effect=responses) as get:
+            self.assertEqual(get_image_spotify(self.link), b"cover")
+        self.assertEqual(
+            get.call_args_list[1].args[0],
+            "https://open.spotify.com/embed/track/2zlDtXQorGWTSTyxuZvOxM",
+        )
+
+    def test_error_responses_raise_value_error(self):
+        # 404 / non-json / no cover anywhere must raise ValueError, which
+        # google_images_search.download_images catches, never KeyError
+        for oembed in [
+            self._response(status=404, text="upstream request timeout"),
+            self._response(text="<html>error</html>"),
+            self._response(payload={"thumbnail_url": None}),
+            self._response(payload=[]),
+        ]:
+            responses = [oembed, self._response(status=404), self._response(text="")]
+            with patch("get_img_spotify.requests.get", side_effect=responses):
+                with self.assertRaises(ValueError):
+                    get_image_spotify(self.link)

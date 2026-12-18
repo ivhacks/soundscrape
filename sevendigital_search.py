@@ -1,13 +1,11 @@
 import base64
 import io
-import os
 import re
 import time
 from typing import Dict, List
 from urllib.parse import quote_plus
 
 from bs4 import BeautifulSoup
-from openai import OpenAI
 from PIL import Image, ImageDraw
 from selenium.common.exceptions import (
     ElementNotInteractableException,
@@ -18,38 +16,17 @@ from selenium.common.exceptions import (
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
-import yaml
 
+from ai_client import vision_text
 from stealth_driver import create_stealth_driver
 
 
-def _grok_client() -> OpenAI:
-    with open(os.environ.get("SOUNDSCRAPE_SECRETS_PATH", "secrets.yaml"), "r") as f:
-        key = yaml.safe_load(f)["xai_api_key"]
-    return OpenAI(api_key=key, base_url="https://api.x.ai/v1", timeout=180)
-
-
 def _read_captcha_text(image_b64: str, mime: str = "jpeg") -> str:
-    client = _grok_client()
-    response = client.responses.create(
-        model="grok-4.5",
-        input=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "input_image",
-                        "image_url": f"data:image/{mime};base64,{image_b64}",
-                    },
-                    {
-                        "type": "input_text",
-                        "text": "read captcha. reply ONLY the chars. no spaces no quotes.",
-                    },
-                ],
-            }
-        ],
+    text = vision_text(
+        image_b64,
+        mime,
+        "read captcha. reply ONLY the chars. no spaces no quotes.",
     )
-    text = (response.output_text or "").strip()
     # model sometimes adds junk; keep alnum only
     text = re.sub(r"[^A-Za-z0-9]", "", text)
     if not text:
@@ -73,32 +50,17 @@ def _solve_grid_captcha_vision(canvas_b64: str, instruction: str) -> List[int]:
     img.save(buf, format="PNG")
     labeled_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
-    client = _grok_client()
-    response = client.responses.create(
-        model="grok-4.5",
-        input=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "input_image",
-                        "image_url": f"data:image/png;base64,{labeled_b64}",
-                    },
-                    {
-                        "type": "input_text",
-                        "text": (
-                            "This is a 3x3 captcha grid with tiles numbered 1 to 9 "
-                            "(yellow number in the top-left of each tile). "
-                            f"Instruction: {instruction!r}. "
-                            "Reply ONLY with the comma-separated tile numbers (1-9) "
-                            "that match the instruction. No other text."
-                        ),
-                    },
-                ],
-            }
-        ],
+    raw = vision_text(
+        labeled_b64,
+        "png",
+        (
+            "This is a 3x3 captcha grid with tiles numbered 1 to 9 "
+            "(yellow number in the top-left of each tile). "
+            f"Instruction: {instruction!r}. "
+            "Reply ONLY with the comma-separated tile numbers (1-9) "
+            "that match the instruction. No other text."
+        ),
     )
-    raw = (response.output_text or "").strip()
     return sorted({int(n) for n in re.findall(r"[1-9]", raw)})
 
 
@@ -141,9 +103,11 @@ def solve_aws_waf_captcha(driver, _allow_reload: bool = True) -> None:
     # Begin button / puzzle grid to render.
     try:
         WebDriverWait(driver, 15).until(
-            lambda d: not _is_aws_waf_challenge(d)
-            or bool(d.find_elements(By.ID, "amzn-captcha-verify-button"))
-            or bool(d.find_elements(By.ID, "amzn-grid-instructions"))
+            lambda d: (
+                not _is_aws_waf_challenge(d)
+                or bool(d.find_elements(By.ID, "amzn-captcha-verify-button"))
+                or bool(d.find_elements(By.ID, "amzn-grid-instructions"))
+            )
         )
     except TimeoutException:
         pass
@@ -167,10 +131,12 @@ def solve_aws_waf_captcha(driver, _allow_reload: bool = True) -> None:
         # Begin button here: it stays visible for a moment after being clicked.
         try:
             WebDriverWait(driver, 20).until(
-                lambda d: not _is_aws_waf_challenge(d)
-                or (
-                    bool(d.find_elements(By.ID, "amzn-grid-instructions"))
-                    and _confirm_ready(d)
+                lambda d: (
+                    not _is_aws_waf_challenge(d)
+                    or (
+                        bool(d.find_elements(By.ID, "amzn-grid-instructions"))
+                        and _confirm_ready(d)
+                    )
                 )
             )
         except TimeoutException:
@@ -303,8 +269,10 @@ def solve_client_challenge(driver) -> None:
 
         try:
             WebDriverWait(driver, 20).until(
-                lambda d: "captchaImage" not in d.page_source
-                and "Client Challenge" not in d.title
+                lambda d: (
+                    "captchaImage" not in d.page_source
+                    and "Client Challenge" not in d.title
+                )
             )
             return
         except TimeoutException:

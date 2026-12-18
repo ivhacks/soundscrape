@@ -29,9 +29,13 @@ class LazySecretsTests(TestCase):
         result = _run_without_secrets("import google_images_search")
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_import_grok_api_tests_without_secrets(self):
+    def test_import_ai_client_without_secrets(self):
+        result = _run_without_secrets("import ai_client")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_import_ai_api_tests_without_secrets(self):
         result = _run_without_secrets(
-            "import runpy; runpy.run_path('test/test_grok_api.py')"
+            "import runpy; runpy.run_path('test/test_ai_api.py')"
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -55,11 +59,11 @@ class LazySecretsTests(TestCase):
         self.assertIn("FileNotFoundError", result.stderr)
         self.assertIn(MISSING_SECRETS, result.stderr)
 
-    def test_grok_client_missing_secrets(self):
+    def test_ai_client_missing_secrets(self):
         code = (
             "import runpy\n"
-            "mod = runpy.run_path('test/test_grok_api.py')\n"
-            "mod['_get_grok_client']()\n"
+            "mod = runpy.run_path('test/test_ai_api.py')\n"
+            "mod['_get_ai_client']()\n"
         )
         result = _run_without_secrets(code)
         self.assertNotEqual(result.returncode, 0)

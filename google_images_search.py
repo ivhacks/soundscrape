@@ -29,6 +29,9 @@ HEADLESS = True
 # lens results are mostly sites we can't fetch, so we look at all of them
 # but only try the first few links from each site
 MAX_LINKS_PER_SITE = 3
+# cap before the vision picker. not a quality ranking: the model is told the
+# real pixel size and file size and chooses among these.
+MAX_COVER_CANDIDATES = 8
 
 
 def serpapi_reverse_image(url: str, num_results: int) -> List[str]:
@@ -160,8 +163,9 @@ def downselect_images(all_images: List[bytes], original: None | bytes) -> List[b
             continue
     filtered_images = square_images
 
-    # Step 3: If still more than 5, take the 5 highest resolution
-    if len(filtered_images) > 5:
+    # Step 3: If still more than the cap, keep the highest resolution ones.
+    # vision then throws out blurry upscales and heavy jpeg among what's left.
+    if len(filtered_images) > MAX_COVER_CANDIDATES:
         images_with_resolution = []
         for image in filtered_images:
             try:
@@ -172,9 +176,10 @@ def downselect_images(all_images: List[bytes], original: None | bytes) -> List[b
             except Exception:
                 continue
 
-        # Sort by resolution (highest first) and take top 5
         images_with_resolution.sort(key=lambda x: x[1], reverse=True)
-        filtered_images = [img for img, _ in images_with_resolution[:5]]
+        filtered_images = [
+            img for img, _ in images_with_resolution[:MAX_COVER_CANDIDATES]
+        ]
 
     return filtered_images
 

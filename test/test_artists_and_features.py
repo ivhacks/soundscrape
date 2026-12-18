@@ -1,10 +1,8 @@
-import os
 from unittest import TestCase
 
-from openai import OpenAI
 from pydantic import BaseModel
-import yaml
 
+from ai_client import chat_parse, web_search
 from artists_features import (
     ArtistsAndFeaturesTemplate,
     artists_line_from_response,
@@ -14,37 +12,21 @@ from artists_features import (
 )
 
 
-def _get_grok_client() -> OpenAI:
-    with open(os.environ.get("SOUNDSCRAPE_SECRETS_PATH", "secrets.yaml"), "r") as f:
-        config = yaml.safe_load(f)
-        xai_api_key = config["xai_api_key"]
-    return OpenAI(api_key=xai_api_key, base_url="https://api.x.ai/v1")
+def _call_ai_search(prompt: str) -> str:
+    text = web_search(prompt)
+    assert text
+    return artists_line_from_response(text)
 
 
-def _call_grok_search(client: OpenAI, prompt: str) -> str:
-    response = client.responses.create(
-        model="grok-4.5",
-        input=prompt,
-        tools=[{"type": "web_search"}],
-    )
-    assert response.output_text
-    return artists_line_from_response(response.output_text)
-
-
-def _call_grok_structure(client: OpenAI, prompt: str, schema: type[BaseModel]):
+def _call_ai_structure(prompt: str, schema: type[BaseModel]):
     # structured parse occasionally returns null; retry a couple times
     for _ in range(3):
-        completion = client.beta.chat.completions.parse(
-            model="grok-4.5",
-            messages=[{"role": "user", "content": prompt}],
-            response_format=schema,
-        )
-        parsed = completion.choices[0].message.parsed
+        parsed = chat_parse(prompt, schema)
         if isinstance(parsed, ArtistsAndFeaturesTemplate):
             print(f"Artists: {parsed.artists}")
             print(f"Features: {parsed.features}")
             return parsed
-    raise AssertionError("Grok structured parse returned null after retries")
+    raise AssertionError("AI structured parse returned null after retries")
 
 
 # no shared mutable state; parallel AI calls ok
@@ -127,12 +109,9 @@ class ArtistsAndFeaturesTest(TestCase):
 
 
 class PromptTests(TestCase):
-    def setUp(self):
-        self.client = _get_grok_client()
-
     def test_one_artist_one_feature(self):
         prompt = search_prompt("Zedd", "Spectrum (feat. Matthew Koma)")
-        response = _call_grok_search(self.client, prompt)
+        response = _call_ai_search(prompt)
         assert response is not None
         self.assertIn("zedd", response.lower())
         self.assertIn("matthew koma", response.lower())
@@ -142,7 +121,7 @@ class PromptTests(TestCase):
     def test_no_features(self):
         prompt = search_prompt("Ninajirachi", "Battery Death")
         for _ in range(2):
-            response = _call_grok_search(self.client, prompt)
+            response = _call_ai_search(prompt)
             assert response is not None
             self.assertIn("ninajirachi", response.lower())
             self.assertNotIn("battery death", response.lower())
@@ -184,9 +163,7 @@ class PromptTests(TestCase):
             "Artists: Daft Punk. Features: Pharrell Williams, Nile Rodgers",
         )
         for _ in range(2):
-            response = _call_grok_structure(
-                self.client, prompt, ArtistsAndFeaturesTemplate
-            )
+            response = _call_ai_structure(prompt, ArtistsAndFeaturesTemplate)
             self.assertEqual(response.artists, ["Daft Punk"])
             self.assertEqual(response.features, ["Pharrell Williams", "Nile Rodgers"])
 
@@ -195,18 +172,14 @@ class PromptTests(TestCase):
             "Porter Robinson", "Shelter", "Artists: Porter Robinson, Madeon"
         )
         for _ in range(2):
-            response = _call_grok_structure(
-                self.client, prompt, ArtistsAndFeaturesTemplate
-            )
+            response = _call_ai_structure(prompt, ArtistsAndFeaturesTemplate)
             self.assertEqual(response.artists, ["Porter Robinson", "Madeon"])
             self.assertEqual(response.features, [])
 
     def test_single_artist_no_features(self):
         prompt = structure_prompt("Deadmau5", "Strobe", "Artists: Deadmau5")
         for _ in range(2):
-            response = _call_grok_structure(
-                self.client, prompt, ArtistsAndFeaturesTemplate
-            )
+            response = _call_ai_structure(prompt, ArtistsAndFeaturesTemplate)
             self.assertEqual(response.artists, ["Deadmau5"])
             self.assertEqual(response.features, [])
 
@@ -215,8 +188,6 @@ class PromptTests(TestCase):
             "Major Lazer", "Lean On", "Artists: Major Lazer, DJ Snake. Features: MØ"
         )
         for _ in range(2):
-            response = _call_grok_structure(
-                self.client, prompt, ArtistsAndFeaturesTemplate
-            )
+            response = _call_ai_structure(prompt, ArtistsAndFeaturesTemplate)
             self.assertEqual(response.artists, ["Major Lazer", "DJ Snake"])
             self.assertEqual(response.features, ["MØ"])

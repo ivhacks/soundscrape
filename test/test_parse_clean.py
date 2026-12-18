@@ -298,6 +298,16 @@ class FormatTitleTests(TestCase):
         self.assertEqual(format_title("Downfall", [], "", []), "Downfall")
 
 
+def test_clean_title_strips_dirty_tag():
+    from parse_and_clean import clean_title
+
+    assert clean_title("fw me (dirty) Explicit") == "fw me"
+    assert clean_title("fw me (Dirty)") == "fw me"
+    # a mix label that mentions dirty is still parsed as a mix
+    assert clean_title("Song (Dirty Mix)") == "Song"
+    assert parse_mix("Song (Dirty Mix)") == "Dirty Mix"
+
+
 def test_clean_title_keeps_non_version_parens():
     from parse_and_clean import clean_title
 

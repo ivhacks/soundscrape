@@ -72,6 +72,26 @@ def _get_grok_client() -> OpenAI:
     return OpenAI(api_key=xai_api_key, base_url="https://api.x.ai/v1", timeout=180)
 
 
+def _final_answer_text(response) -> str:
+    # output_text glues together every assistant message, including the
+    # "I'll look up..." notes grok writes before and between web searches.
+    # only the last message is the actual answer.
+    messages = [
+        item
+        for item in (getattr(response, "output", None) or [])
+        if getattr(item, "type", None) == "message"
+    ]
+    if messages:
+        parts = [
+            getattr(part, "text", "") or ""
+            for part in (getattr(messages[-1], "content", None) or [])
+        ]
+        text = "".join(parts).strip()
+        if text:
+            return text
+    return (response.output_text or "").strip()
+
+
 def identify_album(artist: str, song_title: str) -> Album:
     client = _get_grok_client()
 
@@ -82,7 +102,7 @@ def identify_album(artist: str, song_title: str) -> Album:
         input=prompt,
         tools=[{"type": "web_search"}],
     )
-    response_text = response.output_text
+    response_text = _final_answer_text(response)
     if not response_text:
         raise ValueError("No response from Grok API")
     print(response_text)

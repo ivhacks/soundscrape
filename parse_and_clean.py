@@ -4,7 +4,7 @@ from typing import List
 
 _VERSION_PARENS = re.compile(
     r"\((?=[^()]*(?:\bfeat\b|\bft\b|\bwith\b|remix|\bmix\b|version|\bedit\b|\bvip\b|\bdub\b"
-    r"|acoustic|extended|instrumental|remaster|explicit|\bclean\b|\blive\b|bootleg|rework|flip))[^()]*\)",
+    r"|acoustic|extended|instrumental|remaster|explicit|\bclean\b|\bdirty\b|\blive\b|bootleg|rework|flip))[^()]*\)",
     re.IGNORECASE,
 )
 

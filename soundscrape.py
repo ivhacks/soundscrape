@@ -2,28 +2,37 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 from io import BytesIO
+import json
 import os
 import shutil
 import sys
 import tempfile
 from typing import Dict, List
 
+from mutagen import File as MutagenFile, MutagenError
+from mutagen.flac import FLAC
+from mutagen.mp3 import MP3
 from PIL import Image
 import requests
 from selenium.common.exceptions import TimeoutException
 
-from art_search import search_cover_art_by_text
 from agentic_art_selector import pick_art_agentic
+from art_search import search_cover_art_by_text
 from artists_features import ArtistsAndFeatures, find_artists_and_features
 from cover_art_select import choose_best_cover_art
 from file_metadata import (
     NoTagError,
     clear_cover_art,
     copy_all_tags,
+    get_album_artist,
     get_album_title,
     get_artist,
     get_cover_art,
+    get_cover_mime,
+    get_lyrics,
+    get_remixer,
     get_song_title,
+    get_year,
     set_album_artist,
     set_album_title,
     set_artist,
@@ -31,6 +40,7 @@ from file_metadata import (
     set_lyrics,
     set_remixer,
     set_song_title,
+    set_year,
 )
 from get_img_soundcloud import get_image_soundcloud
 from google_images_search import (
@@ -55,6 +65,22 @@ from temp_host import TempHostError
 
 
 HEADLESS = True
+
+# slashes and the other characters windows and linux refuse in a file name
+ILLEGAL_FILENAME_CHARS = '<>:"/\\|?*'
+
+
+def sanitize_filename(name: str) -> str:
+    cleaned = []
+    for ch in name:
+        if ord(ch) < 32 or ord(ch) == 127 or ch in ILLEGAL_FILENAME_CHARS:
+            cleaned.append("_")
+        else:
+            cleaned.append(ch)
+    result = "".join(cleaned).strip()
+    if result == "" or result == "." or result == "..":
+        return "track"
+    return result
 
 
 @dataclass
@@ -384,10 +410,11 @@ def process_dir(
             print(f"Writing tags for {title_with_features}...", flush=True)
 
             original_extension = os.path.splitext(track.filepath)[1]
-            new_filename = f"{title_with_features}{original_extension}"
+            new_filename = sanitize_filename(title_with_features) + original_extension
             new_filepath = os.path.join(os.path.dirname(track.filepath), new_filename)
 
-            os.rename(track.filepath, new_filepath)
+            if new_filepath != track.filepath:
+                os.rename(track.filepath, new_filepath)
 
             artist_string = "; ".join(track.artists + track.features)
             set_artist(new_filepath, artist_string)
@@ -561,77 +588,382 @@ def print_usage():
     print("       soundscrape <input_dir> <output_dir>")
     print("       soundscrape --noaudio <input_dir> <output_dir>")
     print("       soundscrape --lyrics <artist> <title>")
+    print("       soundscrape --parse-only <file> [--filename-fallback]")
+    print(
+        "       soundscrape --apply-metadata <file> <meta.json> --out <dir> [--art <image>]"
+    )
+    print(
+        "       soundscrape --dump-metadata <file> --out-json <json> [--art-out <image>]"
+    )
     print("       optional: --all-artists  or  --all-features")
     print("       optional: --agentic (pick cover art on stdin, no GUI)")
+    print("       optional: --no-art-select (highest resolution cover, no GUI)")
+    print("       optional: --no-lyrics")
     print("       optional: --artist <a> --title <t> (single file only, override tags)")
     print("       optional: --soundcloud <url> (single file only, adds its cover art)")
 
 
-if __name__ == "__main__":
-    if "--help" in sys.argv[1:] or "-h" in sys.argv[1:]:
-        print_usage()
-        sys.exit(0)
+def print_json(payload):
+    print(json.dumps(payload, ensure_ascii=False))
 
-    if len(sys.argv) >= 2 and sys.argv[1] == "--lyrics":
-        if len(sys.argv) < 4:
+
+def tag_or_none(path, getter):
+    try:
+        return getter(path)
+    except NoTagError:
+        return None
+
+
+def blank(value):
+    if value is None:
+        return True
+    if isinstance(value, str) and value.strip() == "":
+        return True
+    return False
+
+
+def meta_text(meta, key):
+    if key not in meta:
+        return None
+    value = meta[key]
+    if not isinstance(value, str):
+        return None
+    if value.strip() == "":
+        return None
+    return value
+
+
+def audio_format_and_duration(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".mp3":
+        kind = "mp3"
+        expected_type = MP3
+    elif ext == ".flac":
+        kind = "flac"
+        expected_type = FLAC
+    else:
+        return None
+
+    try:
+        audio = MutagenFile(path)
+    except (MutagenError, OSError):
+        return None
+    if not isinstance(audio, expected_type):
+        return None
+    if audio.info is None or audio.info.length is None:
+        return None
+    return kind, round(float(audio.info.length), 3)
+
+
+def parse_only(path, filename_fallback):
+    ext = os.path.splitext(path)[1].lower()
+    if ext != ".mp3" and ext != ".flac":
+        print_json(
+            {"error": "unsupported_or_corrupt", "message": "unsupported file type"}
+        )
+        return 4
+
+    info = audio_format_and_duration(path)
+    if info is None:
+        print_json(
+            {"error": "unsupported_or_corrupt", "message": "could not read audio file"}
+        )
+        return 4
+    kind, duration_s = info
+
+    artist = tag_or_none(path, get_artist)
+    title = tag_or_none(path, get_song_title)
+    if blank(artist):
+        artist = None
+    if blank(title):
+        title = None
+
+    if filename_fallback and (artist is None or title is None):
+        stem = os.path.splitext(os.path.basename(path))[0]
+        parts = stem.split(" - ", 1)
+        if len(parts) == 2:
+            file_artist = parts[0].strip()
+            file_title = parts[1].strip()
+            if artist is None and file_artist != "":
+                artist = file_artist
+            if title is None and file_title != "":
+                title = file_title
+
+    missing = []
+    if artist is None:
+        missing.append("artist")
+    if title is None:
+        missing.append("title")
+    if missing:
+        print_json({"error": "no_tags", "message": "missing " + " and ".join(missing)})
+        return 3
+
+    has_cover = tag_or_none(path, get_cover_art) is not None
+    print_json(
+        {
+            "version": 1,
+            "format": kind,
+            "artist": artist,
+            "title": title,
+            "album": tag_or_none(path, get_album_title),
+            "album_artist": tag_or_none(path, get_album_artist),
+            "year": tag_or_none(path, get_year),
+            "cleaned_artist": clean_artist(artist),
+            "artists": parse_artists(artist),
+            "cleaned_title": clean_title(title),
+            "features": parse_features(title),
+            "remixers": parse_remixers(title),
+            "mix": parse_mix(title),
+            "version_text": parse_version(title),
+            "has_cover": has_cover,
+            "duration_s": duration_s,
+        }
+    )
+    return 0
+
+
+def output_filename(output_name, audio_ext):
+    safe = sanitize_filename(output_name)
+    if audio_ext != "" and not safe.lower().endswith(audio_ext.lower()):
+        safe = safe + audio_ext
+    return safe
+
+
+def apply_metadata(src, meta_path, out_dir, art_path):
+    with open(meta_path, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+
+    output_name = meta_text(meta, "output_name")
+    if output_name is None:
+        raise ValueError("meta.json needs output_name")
+
+    os.makedirs(out_dir, exist_ok=True)
+    audio_ext = os.path.splitext(src)[1]
+    output_name = output_filename(output_name, audio_ext)
+    dest = os.path.join(out_dir, output_name)
+    shutil.copy2(src, dest)
+
+    artist = meta_text(meta, "artist")
+    if artist is not None:
+        set_artist(dest, artist)
+    album_artist = meta_text(meta, "album_artist")
+    if album_artist is not None:
+        set_album_artist(dest, album_artist)
+    title = meta_text(meta, "title")
+    if title is not None:
+        set_song_title(dest, title)
+    album = meta_text(meta, "album")
+    if album is not None:
+        set_album_title(dest, album)
+    remixer = meta_text(meta, "remixer")
+    if remixer is not None:
+        set_remixer(dest, remixer)
+    if "year" in meta and meta["year"] is not None and meta["year"] != "":
+        set_year(dest, int(meta["year"]))
+    lyrics = meta_text(meta, "lyrics")
+    if lyrics is not None:
+        set_lyrics(dest, lyrics)
+
+    if art_path is not None:
+        clear_cover_art(dest)
+        with open(art_path, "rb") as f:
+            set_cover_art(dest, f.read())
+
+    print_json({"output_path": dest, "output_name": output_name})
+    return 0
+
+
+def dump_metadata(path, out_json, art_out):
+    cover = tag_or_none(path, get_cover_art)
+    has_cover = cover is not None
+    cover_mime = None
+    if has_cover:
+        cover_mime = get_cover_mime(path)
+        if art_out is not None:
+            with open(art_out, "wb") as f:
+                f.write(cover)
+
+    payload = {
+        "output_name": os.path.basename(path),
+        "artist": tag_or_none(path, get_artist),
+        "album_artist": tag_or_none(path, get_album_artist),
+        "title": tag_or_none(path, get_song_title),
+        "album": tag_or_none(path, get_album_title),
+        "remixer": tag_or_none(path, get_remixer),
+        "year": tag_or_none(path, get_year),
+        "lyrics": tag_or_none(path, get_lyrics),
+        "has_cover": has_cover,
+        "cover_mime": cover_mime,
+    }
+    with open(out_json, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False)
+        f.write("\n")
+    return 0
+
+
+def cli(argv):
+    if "--help" in argv or "-h" in argv:
+        print_usage()
+        return 0
+
+    if len(argv) >= 1 and argv[0] == "--lyrics":
+        if len(argv) < 3:
             print("Usage: soundscrape --lyrics <artist> <title>")
             print('       soundscrape --lyrics "Porter Robinson" "Goodbye To A World"')
-            sys.exit(1)
-        artist = clean_artist(sys.argv[2])
-        title = clean_title(sys.argv[3])
+            return 1
+        artist = clean_artist(argv[1])
+        title = clean_title(argv[2])
         print(get_lyrics_genius(artist, title, cache=False))
-    elif len(sys.argv) >= 2 and sys.argv[1] == "--noaudio":
-        if len(sys.argv) < 4:
-            print("Usage: soundscrape --noaudio <input_dir> <output_dir>")
-            sys.exit(1)
-        create_noaudio_files(sys.argv[2], sys.argv[3])
-    else:
-        credit_mode = "default"
-        agentic = False
-        artist = None
-        title = None
-        soundcloud_url = None
-        paths = []
-        args = sys.argv[1:]
-        while args:
-            arg = args.pop(0)
-            if arg == "--artist":
-                artist = args.pop(0)
-            elif arg == "--title":
-                title = args.pop(0)
-            elif arg == "--soundcloud":
-                soundcloud_url = args.pop(0)
-            elif arg == "--all-artists":
-                if credit_mode != "default":
-                    print("Use only one of --all-artists or --all-features")
-                    sys.exit(1)
-                credit_mode = "all_artists"
-            elif arg == "--all-features":
-                if credit_mode != "default":
-                    print("Use only one of --all-artists or --all-features")
-                    sys.exit(1)
-                credit_mode = "all_features"
-            elif arg == "--agentic":
-                agentic = True
-            else:
-                paths.append(arg)
+        return 0
 
-        if len(paths) == 1:
-            process_file(
-                paths[0],
-                credit_mode=credit_mode,
-                agentic=agentic,
-                artist=artist,
-                title=title,
-                soundcloud_url=soundcloud_url,
-            )
-        elif (
-            len(paths) == 2
-            and artist is None
-            and title is None
-            and soundcloud_url is None
-        ):
-            main(paths[0], paths[1], credit_mode=credit_mode, agentic=agentic)
+    if len(argv) >= 1 and argv[0] == "--noaudio":
+        if len(argv) < 3:
+            print("Usage: soundscrape --noaudio <input_dir> <output_dir>")
+            return 1
+        create_noaudio_files(argv[1], argv[2])
+        return 0
+
+    credit_mode = "default"
+    agentic = False
+    artist = None
+    title = None
+    soundcloud_url = None
+    no_lyrics = False
+    no_art_select = False
+    filename_fallback = False
+    parse_only_path = None
+    apply_file = None
+    apply_meta = None
+    apply_out = None
+    apply_art = None
+    dump_file = None
+    dump_json = None
+    dump_art = None
+    paths = []
+
+    args = list(argv)
+    while args:
+        arg = args.pop(0)
+        if arg == "--artist":
+            artist = args.pop(0)
+        elif arg == "--title":
+            title = args.pop(0)
+        elif arg == "--soundcloud":
+            soundcloud_url = args.pop(0)
+        elif arg == "--all-artists":
+            if credit_mode != "default":
+                print("Use only one of --all-artists or --all-features")
+                return 1
+            credit_mode = "all_artists"
+        elif arg == "--all-features":
+            if credit_mode != "default":
+                print("Use only one of --all-artists or --all-features")
+                return 1
+            credit_mode = "all_features"
+        elif arg == "--agentic":
+            agentic = True
+        elif arg == "--no-lyrics":
+            no_lyrics = True
+        elif arg == "--no-art-select":
+            no_art_select = True
+        elif arg == "--filename-fallback":
+            filename_fallback = True
+        elif arg == "--parse-only":
+            if not args:
+                print_usage()
+                return 1
+            parse_only_path = args.pop(0)
+        elif arg == "--apply-metadata":
+            if len(args) < 2:
+                print_usage()
+                return 1
+            apply_file = args.pop(0)
+            apply_meta = args.pop(0)
+        elif arg == "--out":
+            if not args:
+                print_usage()
+                return 1
+            apply_out = args.pop(0)
+        elif arg == "--art":
+            if not args:
+                print_usage()
+                return 1
+            apply_art = args.pop(0)
+        elif arg == "--dump-metadata":
+            if not args:
+                print_usage()
+                return 1
+            dump_file = args.pop(0)
+        elif arg == "--out-json":
+            if not args:
+                print_usage()
+                return 1
+            dump_json = args.pop(0)
+        elif arg == "--art-out":
+            if not args:
+                print_usage()
+                return 1
+            dump_art = args.pop(0)
         else:
+            paths.append(arg)
+
+    chosen = 0
+    if parse_only_path is not None:
+        chosen = chosen + 1
+    if apply_file is not None:
+        chosen = chosen + 1
+    if dump_file is not None:
+        chosen = chosen + 1
+    if chosen > 1:
+        print_usage()
+        return 1
+
+    if parse_only_path is not None:
+        return parse_only(parse_only_path, filename_fallback)
+
+    if apply_file is not None:
+        if apply_out is None:
             print_usage()
-            sys.exit(1)
+            return 1
+        return apply_metadata(apply_file, apply_meta, apply_out, apply_art)
+
+    if dump_file is not None:
+        if dump_json is None:
+            print_usage()
+            return 1
+        return dump_metadata(dump_file, dump_json, dump_art)
+
+    embed_lyrics = True
+    if no_lyrics:
+        embed_lyrics = False
+
+    if len(paths) == 1:
+        process_file(
+            paths[0],
+            no_art_select=no_art_select,
+            embed_lyrics=embed_lyrics,
+            credit_mode=credit_mode,
+            agentic=agentic,
+            artist=artist,
+            title=title,
+            soundcloud_url=soundcloud_url,
+        )
+        return 0
+
+    if len(paths) == 2 and artist is None and title is None and soundcloud_url is None:
+        main(
+            paths[0],
+            paths[1],
+            no_art_select=no_art_select,
+            embed_lyrics=embed_lyrics,
+            credit_mode=credit_mode,
+            agentic=agentic,
+        )
+        return 0
+
+    print_usage()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(cli(sys.argv[1:]))

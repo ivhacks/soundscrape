@@ -195,6 +195,22 @@ def set_remixer(filename: str, remixer: str):
     audiofile.save()
 
 
+def get_remixer(filename: str) -> str:
+    audiofile = File(filename)
+    if audiofile is None:
+        raise NoTagError("No tag found")
+
+    if isinstance(audiofile, MP3):
+        if "TPE4" not in audiofile:
+            raise NoTagError("TPE4 frame not found")
+        return audiofile["TPE4"].text[0]
+    else:
+        remixer_val = audiofile.get("REMIXER")
+        if not remixer_val:
+            raise NoTagError("Remixer not found")
+        return remixer_val[0]
+
+
 def get_song_title(filename: str) -> str:
     audiofile = File(filename)
     if audiofile is None:
@@ -293,6 +309,22 @@ def get_cover_art(filename: str) -> bytes:
         # For FLAC and other formats, look for embedded pictures
         if hasattr(audiofile, "pictures") and audiofile.pictures:
             return audiofile.pictures[0].data
+        raise NoTagError("No cover art found")
+
+
+def get_cover_mime(filename: str) -> str:
+    audiofile = File(filename)
+    if audiofile is None:
+        raise NoTagError("No tag found")
+
+    if isinstance(audiofile, MP3):
+        apic_frames = [key for key in audiofile.keys() if key.startswith("APIC")]
+        if not apic_frames:
+            raise NoTagError("APIC frame not found")
+        return audiofile[apic_frames[0]].mime
+    else:
+        if hasattr(audiofile, "pictures") and audiofile.pictures:
+            return audiofile.pictures[0].mime
         raise NoTagError("No cover art found")
 
 

@@ -24,7 +24,7 @@ def get_image_facebook(link: str, driver=None) -> bytes:
 
     html_content = driver.page_source
 
-    pattern = r'src="(https://scontent[^"]*\.fbcdn\.net[^"]*\.(png|jpg)[^"]*)"'
+    pattern = r'src="(https://scontent[^"]*\.fbcdn\.net[^"]*\.(png|jpg|jpeg|avif|webp)[^"]*)"'
     match = re.search(pattern, html_content)
 
     if not match:

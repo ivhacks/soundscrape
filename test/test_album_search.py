@@ -1,5 +1,7 @@
 import os
+from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
 from openai import OpenAI
 from pydantic import BaseModel
@@ -7,6 +9,7 @@ import yaml
 
 from album_search import (
     AlbumTemplate,
+    _final_answer_text,
     identify_album,
     most_famous_artist,
     structure_prompt,
@@ -96,3 +99,84 @@ class PromptTests(TestCase):
             self.assertEqual(parsed.title, "Bittersweet")
             self.assertEqual(parsed.single, True)
             self.assertEqual(parsed.year, 2025)
+
+
+def _message(text: str):
+    return SimpleNamespace(
+        type="message", content=[SimpleNamespace(type="output_text", text=text)]
+    )
+
+
+class FinalAnswerTests(TestCase):
+    """offline checks: only grok's last message is the album answer"""
+
+    def test_uses_last_message_not_search_notes(self):
+        response = SimpleNamespace(
+            output=[
+                SimpleNamespace(type="reasoning", content=None),
+                _message("I'll look up the release details for that track."),
+                SimpleNamespace(type="web_search_call", content=None),
+                _message(
+                    "The single came out in early 2025; checking whether it later appeared on a released album."
+                ),
+                SimpleNamespace(type="web_search_call", content=None),
+                _message("Bittersweet is on Audien's 2025 album First Love."),
+            ],
+            output_text=(
+                "I'll look up the release details for that track."
+                "The single came out in early 2025; checking whether it later appeared on a released album."
+                "Bittersweet is on Audien's 2025 album First Love."
+            ),
+        )
+        self.assertEqual(
+            _final_answer_text(response),
+            "Bittersweet is on Audien's 2025 album First Love.",
+        )
+
+    def test_falls_back_to_output_text(self):
+        response = SimpleNamespace(
+            output=[], output_text=" fast n slow is on knock2's 2025 album nolimit. "
+        )
+        self.assertEqual(
+            _final_answer_text(response),
+            "fast n slow is on knock2's 2025 album nolimit.",
+        )
+
+    def test_identify_album_structures_final_answer_only(self):
+        client = Mock()
+        client.responses.create.return_value = SimpleNamespace(
+            output=[
+                _message("Bittersweet was released as a single in 2025."),
+                _message("Bittersweet is on Audien's 2025 album First Love."),
+            ],
+            output_text=(
+                "Bittersweet was released as a single in 2025."
+                "Bittersweet is on Audien's 2025 album First Love."
+            ),
+        )
+        completion = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        parsed=AlbumTemplate(
+                            title="First Love", single=False, year=2025
+                        )
+                    )
+                )
+            ]
+        )
+        client.beta.chat.completions.parse.return_value = completion
+
+        with patch("album_search._get_grok_client", return_value=client):
+            album = identify_album("audien, shallou, rosie darling", "bittersweet")
+
+        self.assertEqual(album.title, "First Love")
+        self.assertEqual(album.single, False)
+        self.assertEqual(album.year, 2025)
+        prompt = client.beta.chat.completions.parse.call_args.kwargs["messages"][0][
+            "content"
+        ]
+        answer = prompt.split("-" * 86)[-1]
+        self.assertEqual(
+            answer.strip(), "Bittersweet is on Audien's 2025 album First Love."
+        )

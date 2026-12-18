@@ -124,7 +124,18 @@ def _click_element(driver, element) -> None:
         driver.execute_script("arguments[0].click();", element)
 
 
-def solve_aws_waf_captcha(driver) -> None:
+def _confirm_ready(driver) -> bool:
+    """True if the grid's Confirm button is visible (not the 'Loading' state)."""
+    try:
+        return any(
+            b.is_displayed()
+            for b in driver.find_elements(By.ID, "amzn-btn-verify-internal")
+        )
+    except WebDriverException:
+        return False
+
+
+def solve_aws_waf_captcha(driver, _allow_reload: bool = True) -> None:
     """Solve AWS WAF 'Let's confirm you are human' 3x3 grid captcha via vision."""
     # First wait briefly for either the silent JS challenge to clear or the
     # Begin button / puzzle grid to render.
@@ -137,30 +148,42 @@ def solve_aws_waf_captcha(driver) -> None:
     except TimeoutException:
         pass
 
-    if not _is_aws_waf_challenge(driver):
-        return
-
-    begin_buttons = driver.find_elements(By.ID, "amzn-captcha-verify-button")
-    if begin_buttons:
-        _click_element(driver, begin_buttons[0])
-
-    for _ in range(6):
+    reloads = 0
+    for _ in range(8):
         if not _is_aws_waf_challenge(driver):
             return
 
-        # Wait for the puzzle container or challenge clearance
+        # The Begin screen shows up first, and can show up again later, so
+        # check for it on every attempt.
+        begin_buttons = [
+            b
+            for b in driver.find_elements(By.ID, "amzn-captcha-verify-button")
+            if b.is_displayed()
+        ]
+        if begin_buttons and not driver.find_elements(By.ID, "amzn-grid-instructions"):
+            _click_element(driver, begin_buttons[0])
+
+        # Wait for the puzzle grid or challenge clearance. Don't count the
+        # Begin button here: it stays visible for a moment after being clicked.
         try:
-            WebDriverWait(driver, 15).until(
+            WebDriverWait(driver, 20).until(
                 lambda d: not _is_aws_waf_challenge(d)
-                or bool(d.find_elements(By.ID, "amzn-grid-instructions"))
-                or bool(d.find_elements(By.ID, "amzn-btn-refresh-internal"))
+                or (
+                    bool(d.find_elements(By.ID, "amzn-grid-instructions"))
+                    and _confirm_ready(d)
+                )
             )
         except TimeoutException:
-            continue
+            pass
 
         if not _is_aws_waf_challenge(driver):
             return
 
+        # still on the Begin screen (click didn't take)? retry Begin next time
+        if not driver.find_elements(By.ID, "amzn-grid-instructions"):
+            continue
+
+        data_url = None
         try:
             instr_els = driver.find_elements(By.ID, "amzn-grid-instructions")
             cells = driver.find_elements(By.CSS_SELECTOR, "button.amzn-grid-cell")
@@ -168,11 +191,21 @@ def solve_aws_waf_captcha(driver) -> None:
                 By.CSS_SELECTOR, "#captcha-container canvas"
             )
 
-            # If AWS WAF served a non-3x3 puzzle type, refresh for a grid puzzle
-            if not instr_els or len(cells) != 9 or not canvases:
+            # If AWS WAF served a non-3x3 puzzle type, or is stuck loading,
+            # refresh for a new grid puzzle
+            if (
+                not instr_els
+                or len(cells) != 9
+                or not canvases
+                or not _confirm_ready(driver)
+            ):
                 refresh_btns = driver.find_elements(By.ID, "amzn-btn-refresh-internal")
                 if refresh_btns:
                     _click_element(driver, refresh_btns[0])
+                    time.sleep(1.5)
+                elif reloads < 2:
+                    reloads += 1
+                    driver.refresh()
                     time.sleep(1.5)
                 continue
 
@@ -190,7 +223,7 @@ def solve_aws_waf_captcha(driver) -> None:
 
             # Re-query cells right before clicking in case DOM updated
             cells = driver.find_elements(By.CSS_SELECTOR, "button.amzn-grid-cell")
-            if len(cells) != 9:
+            if len(cells) != 9 or not selected:
                 continue
 
             for num in selected:
@@ -210,32 +243,30 @@ def solve_aws_waf_captcha(driver) -> None:
             continue
 
         # Wait for either the WAF page to clear and reload the target page,
-        # or for a new puzzle canvas to appear (second round / wrong answer).
-        def _cleared_or_new_puzzle(d) -> bool:
+        # or for Confirm to come back after Loading. A wrong answer swaps in a
+        # new puzzle, which the next attempt solves.
+        def _cleared_or_settled(d) -> bool:
             if not _is_aws_waf_challenge(d):
                 return True
-            try:
-                new_canvases = d.find_elements(
-                    By.CSS_SELECTOR, "#captcha-container canvas"
-                )
-                if not new_canvases:
-                    return False
-                new_url = d.execute_script(
-                    "return arguments[0].toDataURL('image/png');", new_canvases[0]
-                )
-                return bool(new_url) and new_url != data_url
-            except WebDriverException:
-                return False
+            return _confirm_ready(d)
 
+        time.sleep(1.0)
         try:
-            WebDriverWait(driver, 20).until(_cleared_or_new_puzzle)
+            WebDriverWait(driver, 30).until(_cleared_or_settled)
         except TimeoutException:
-            continue
+            pass
 
         if not _is_aws_waf_challenge(driver):
             # Give the redirected 7digital page a moment to populate
             time.sleep(0.5)
             return
+
+    if _allow_reload and _is_aws_waf_challenge(driver):
+        # last resort: reload the page for a fresh challenge and solve again once
+        driver.refresh()
+        time.sleep(2.0)
+        solve_aws_waf_captcha(driver, _allow_reload=False)
+        return
 
     raise TimeoutException("7digital AWS WAF captcha not cleared after retries")
 

@@ -1,3 +1,5 @@
+import base64
+import io
 import os
 import re
 import time
@@ -6,8 +8,10 @@ from urllib.parse import quote_plus
 
 from bs4 import BeautifulSoup
 from openai import OpenAI
+from PIL import Image, ImageDraw
 from selenium.common.exceptions import (
     ElementNotInteractableException,
+    StaleElementReferenceException,
     TimeoutException,
     WebDriverException,
 )
@@ -53,6 +57,189 @@ def _read_captcha_text(image_b64: str, mime: str = "jpeg") -> str:
     return text
 
 
+def _solve_grid_captcha_vision(canvas_b64: str, instruction: str) -> List[int]:
+    """Label a 3x3 captcha grid 1-9 and ask vision which tiles match instruction."""
+    img = Image.open(io.BytesIO(base64.b64decode(canvas_b64))).convert("RGB")
+    w, h = img.size
+    cell_w, cell_h = w / 3, h / 3
+    draw = ImageDraw.Draw(img)
+    for idx in range(9):
+        row, col = divmod(idx, 3)
+        x0, y0 = int(col * cell_w), int(row * cell_h)
+        draw.rectangle([x0 + 2, y0 + 2, x0 + 20, y0 + 20], fill=(0, 0, 0))
+        draw.text((x0 + 7, y0 + 5), str(idx + 1), fill=(255, 255, 0))
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    labeled_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    client = _grok_client()
+    response = client.responses.create(
+        model="grok-4.5",
+        input=[
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_image",
+                        "image_url": f"data:image/png;base64,{labeled_b64}",
+                    },
+                    {
+                        "type": "input_text",
+                        "text": (
+                            "This is a 3x3 captcha grid with tiles numbered 1 to 9 "
+                            "(yellow number in the top-left of each tile). "
+                            f"Instruction: {instruction!r}. "
+                            "Reply ONLY with the comma-separated tile numbers (1-9) "
+                            "that match the instruction. No other text."
+                        ),
+                    },
+                ],
+            }
+        ],
+    )
+    raw = (response.output_text or "").strip()
+    return sorted({int(n) for n in re.findall(r"[1-9]", raw)})
+
+
+def _is_aws_waf_challenge(driver) -> bool:
+    """Return True if the current page is an AWS WAF challenge/captcha page."""
+    try:
+        title = driver.title or ""
+        src = driver.page_source or ""
+    except WebDriverException:
+        return False
+    return (
+        "Let's confirm you are human" in title
+        or "awsWafCookieDomainList" in src
+        or "captcha.awswaf.com" in src
+        or "amzn-captcha-root" in src
+    )
+
+
+def _click_element(driver, element) -> None:
+    try:
+        element.click()
+    except (ElementNotInteractableException, WebDriverException):
+        driver.execute_script("arguments[0].click();", element)
+
+
+def solve_aws_waf_captcha(driver) -> None:
+    """Solve AWS WAF 'Let's confirm you are human' 3x3 grid captcha via vision."""
+    # First wait briefly for either the silent JS challenge to clear or the
+    # Begin button / puzzle grid to render.
+    try:
+        WebDriverWait(driver, 15).until(
+            lambda d: not _is_aws_waf_challenge(d)
+            or bool(d.find_elements(By.ID, "amzn-captcha-verify-button"))
+            or bool(d.find_elements(By.ID, "amzn-grid-instructions"))
+        )
+    except TimeoutException:
+        pass
+
+    if not _is_aws_waf_challenge(driver):
+        return
+
+    begin_buttons = driver.find_elements(By.ID, "amzn-captcha-verify-button")
+    if begin_buttons:
+        _click_element(driver, begin_buttons[0])
+
+    for _ in range(6):
+        if not _is_aws_waf_challenge(driver):
+            return
+
+        # Wait for the puzzle container or challenge clearance
+        try:
+            WebDriverWait(driver, 15).until(
+                lambda d: not _is_aws_waf_challenge(d)
+                or bool(d.find_elements(By.ID, "amzn-grid-instructions"))
+                or bool(d.find_elements(By.ID, "amzn-btn-refresh-internal"))
+            )
+        except TimeoutException:
+            continue
+
+        if not _is_aws_waf_challenge(driver):
+            return
+
+        try:
+            instr_els = driver.find_elements(By.ID, "amzn-grid-instructions")
+            cells = driver.find_elements(By.CSS_SELECTOR, "button.amzn-grid-cell")
+            canvases = driver.find_elements(
+                By.CSS_SELECTOR, "#captcha-container canvas"
+            )
+
+            # If AWS WAF served a non-3x3 puzzle type, refresh for a grid puzzle
+            if not instr_els or len(cells) != 9 or not canvases:
+                refresh_btns = driver.find_elements(By.ID, "amzn-btn-refresh-internal")
+                if refresh_btns:
+                    _click_element(driver, refresh_btns[0])
+                    time.sleep(1.5)
+                continue
+
+            instruction = instr_els[0].text.strip()
+            time.sleep(0.5)
+            data_url = driver.execute_script(
+                "return arguments[0].toDataURL('image/png');", canvases[0]
+            )
+            if not data_url or "," not in data_url:
+                time.sleep(0.5)
+                continue
+
+            canvas_b64 = data_url.split(",", 1)[1]
+            selected = _solve_grid_captcha_vision(canvas_b64, instruction)
+
+            # Re-query cells right before clicking in case DOM updated
+            cells = driver.find_elements(By.CSS_SELECTOR, "button.amzn-grid-cell")
+            if len(cells) != 9:
+                continue
+
+            for num in selected:
+                _click_element(driver, cells[num - 1])
+                time.sleep(0.15)
+
+            verify_btn = WebDriverWait(driver, 10).until(
+                EC.element_to_be_clickable((By.ID, "amzn-btn-verify-internal"))
+            )
+            _click_element(driver, verify_btn)
+        except (
+            StaleElementReferenceException,
+            TimeoutException,
+            WebDriverException,
+        ):
+            time.sleep(1.0)
+            continue
+
+        # Wait for either the WAF page to clear and reload the target page,
+        # or for a new puzzle canvas to appear (second round / wrong answer).
+        def _cleared_or_new_puzzle(d) -> bool:
+            if not _is_aws_waf_challenge(d):
+                return True
+            try:
+                new_canvases = d.find_elements(
+                    By.CSS_SELECTOR, "#captcha-container canvas"
+                )
+                if not new_canvases:
+                    return False
+                new_url = d.execute_script(
+                    "return arguments[0].toDataURL('image/png');", new_canvases[0]
+                )
+                return bool(new_url) and new_url != data_url
+            except WebDriverException:
+                return False
+
+        try:
+            WebDriverWait(driver, 20).until(_cleared_or_new_puzzle)
+        except TimeoutException:
+            continue
+
+        if not _is_aws_waf_challenge(driver):
+            # Give the redirected 7digital page a moment to populate
+            time.sleep(0.5)
+            return
+
+    raise TimeoutException("7digital AWS WAF captcha not cleared after retries")
+
+
 def solve_client_challenge(driver) -> None:
     """If Fastly image captcha is showing, solve via vision and submit."""
     # wrong answers refresh the captcha; try a few times
@@ -62,7 +249,7 @@ def solve_client_challenge(driver) -> None:
 
         img = driver.find_element(By.ID, "captchaImage")
         src = img.get_attribute("src") or ""
-        match = re.match(r"data:image/(\w+);base64,(.+)", src, re.DOTALL)
+        match = re.match(r"data:image/(w+);base64,(.+)", src, re.DOTALL)
         if not match:
             raise ValueError(f"captcha image not data-url: {src[:80]!r}")
 
@@ -79,10 +266,7 @@ def solve_client_challenge(driver) -> None:
             submit = WebDriverWait(driver, 10).until(
                 EC.element_to_be_clickable((By.ID, "capSubmit"))
             )
-            try:
-                submit.click()
-            except (ElementNotInteractableException, WebDriverException):
-                driver.execute_script("arguments[0].click();", submit)
+            _click_element(driver, submit)
         except (TimeoutException, WebDriverException):
             continue
 
@@ -99,9 +283,12 @@ def solve_client_challenge(driver) -> None:
 
 
 def wait_for_7digital_page(driver, timeout: int = 120) -> None:
-    """Wait out challenge or solve image captcha, then settle."""
+    """Wait out challenge or solve image/AWS WAF captcha, then settle."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if _is_aws_waf_challenge(driver):
+            solve_aws_waf_captcha(driver)
+            continue
         if "captchaImage" in driver.page_source:
             solve_client_challenge(driver)
             continue
@@ -112,10 +299,13 @@ def wait_for_7digital_page(driver, timeout: int = 120) -> None:
             continue
         return
     # last try: solve if still captcha
+    if _is_aws_waf_challenge(driver):
+        solve_aws_waf_captcha(driver)
     if "captchaImage" in driver.page_source:
         solve_client_challenge(driver)
     if (
-        "Client Challenge" in (driver.title or "")
+        _is_aws_waf_challenge(driver)
+        or "Client Challenge" in (driver.title or "")
         or "captchaImage" in driver.page_source
     ):
         raise TimeoutException("7digital challenge not cleared")
@@ -135,6 +325,18 @@ def string_match(a: str, b: str) -> bool:
     processed_b = process_string(b)
 
     return processed_a == processed_b
+
+
+def _url_matches_artist(url: str, artist: str) -> bool:
+    """Check if a 7digital /artist/<slug>/release/... URL matches the requested artist."""
+    match = re.search(r"/artist/([^/]+)/", url)
+    if not match:
+        return False
+    slug = re.sub(r"[^a-z0-9]+", " ", match.group(1).lower()).strip()
+    norm_artist = re.sub(r"[^a-z0-9]+", " ", artist.lower()).strip()
+    if not norm_artist:
+        return False
+    return slug == norm_artist or slug.startswith(f"{norm_artist} ")
 
 
 def _is_junk_link_text(text: str) -> bool:
@@ -232,6 +434,11 @@ def search_7digital(artist: str, title: str, driver=None) -> List[Dict]:
     # Check if any album title matches the search title (user searching for album)
     matching_albums = [a for a in unique_albums if string_match(a["title"], title)]
     if matching_albums:
+        artist_matches = [
+            a for a in matching_albums if _url_matches_artist(a["url"], artist)
+        ]
+        if artist_matches:
+            matching_albums = artist_matches
         # Prefer non-explicit versions
         non_explicit = [
             a

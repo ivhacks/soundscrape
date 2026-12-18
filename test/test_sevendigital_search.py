@@ -57,7 +57,7 @@ class TestSevendigitalSearch(unittest.TestCase):
         results = search_7digital("One Direction", "Little White Lies", self.driver)
         found_urls = [result["url"] for result in results]
         self.assertIn(
-            "https://us.7digital.com/artist/one-direction-1/release/midnight-memories-deluxe-3081541",
+            "https://us.7digital.com/artist/one-direction/release/midnight-memories-deluxe-3081541",
             found_urls,
         )
 
@@ -73,5 +73,6 @@ class TestSevendigitalSearch(unittest.TestCase):
         results = search_7digital("RL Grime", "UCLA", self.driver)
         found_urls = [result["url"] for result in results]
         self.assertIn(
-            "https://us.7digital.com/artist/rl-grime/release/nova-45573752", found_urls
+            "https://us.7digital.com/artist/rl-grime-24hrs/release/nova-45573752",
+            found_urls,
         )

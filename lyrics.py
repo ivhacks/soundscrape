@@ -11,7 +11,7 @@ from selenium.webdriver.support import expected_conditions
 from selenium.webdriver.support.wait import WebDriverWait
 
 from parse_and_clean import clean_artist, clean_title
-from stealth_driver import create_stealth_driver
+from stealth_driver import USER_AGENT, create_stealth_driver
 
 
 # Genius hashes the styled-components suffix; match the stable prefix only.
@@ -57,7 +57,108 @@ def search_term_preprocessing(input_string):
     return input_string.replace("&", "%26")
 
 
+GENIUS_HTTP_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
+def genius_search_song_url(artist, title):
+    """Pick the best Genius song result for artist/title from Genius's search JSON."""
+    response = requests.get(
+        "https://genius.com/api/search/multi",
+        params={"q": f"{artist} {title}"},
+        headers=GENIUS_HTTP_HEADERS,
+        timeout=20,
+    )
+    response.raise_for_status()
+    sections = response.json()["response"]["sections"]
+
+    found_result = False
+    best_confidence = 0
+    best_url = None
+    seen = set()
+    for section in sections:
+        if section.get("type") not in ("top_hit", "song"):
+            continue
+        for hit in section.get("hits", []):
+            if hit.get("type") != "song":
+                continue
+            result = hit["result"]
+            url = result["url"]
+            if url in seen:
+                continue
+            seen.add(url)
+            found_result = True
+            a_title = result["title"].strip().lower()
+            a_artist = result["artist_names"].strip().lower()
+            confidence = match_confidence(title, artist, a_title, a_artist)
+            if confidence > best_confidence:
+                best_url = url
+                best_confidence = confidence
+
+    if not found_result or best_confidence == 0:
+        return None
+    return best_url
+
+
+def get_html_genius_http(artist, title):
+    best_url = genius_search_song_url(artist, title)
+    if best_url is None:
+        return None
+    response = requests.get(best_url, headers=GENIUS_HTTP_HEADERS, timeout=20)
+    response.raise_for_status()
+    html = response.text
+    soup = BeautifulSoup(html, "html.parser")
+    if soup.title is not None and "just a moment" in soup.title.get_text().lower():
+        raise ValueError(f"Genius served a Cloudflare challenge for {best_url}")
+    # instrumental pages have no lyrics container, which extracts to ""
+    if not soup.find_all(class_=is_lyrics_container_class) and not soup.find(
+        string=re.compile("instrumental", re.IGNORECASE)
+    ):
+        raise ValueError(f"No lyrics container on Genius page {best_url}")
+    # keep the original markup (no prettify) so spacing inside words is preserved
+    return html
+
+
 def get_html_genius(artist, title, cache=False):
+    # Make input case insensitive
+    artist = artist.lower()
+    title = title.lower()
+
+    cache_path = os.path.join(os.getcwd(), "cached_html")
+    cache_filename = (
+        re.sub(" ", "_", artist) + "_" + re.sub(" ", "_", title) + "_genius.html"
+    )
+    cache_full_path = os.path.join(cache_path, cache_filename)
+
+    if cache:
+        # Does cache dir exist?
+        if os.path.isdir(cache_path):
+            # Is the HTML for this particular song cached?
+            if os.path.isfile(cache_full_path):
+                with open(cache_full_path, "r", encoding="utf-8") as f:
+                    html = f.read()
+
+                print(f"Found HTML for {artist} - {title} in cache!")
+                return html
+        else:
+            os.mkdir(cache_path)
+
+    try:
+        lyrics_page_html = get_html_genius_http(artist, title)
+    except (requests.RequestException, ValueError, KeyError) as e:
+        print(f"Genius plain HTTP lookup failed ({e}); falling back to Selenium")
+        lyrics_page_html = get_html_genius_selenium(artist, title)
+
+    if cache and lyrics_page_html is not None:
+        with open(cache_full_path, "w", encoding="utf-8") as f:
+            f.write(lyrics_page_html)
+
+    return lyrics_page_html
+
+
+def get_html_genius_selenium(artist, title, cache=False):
     # Make input case insensitive
     artist = artist.lower()
     title = title.lower()
@@ -224,6 +325,29 @@ def extract_lyrics_from_html_genius(html):
     return all_lyrics
 
 
+def separated_by_whitespace(item, raw_item):
+    # Text right after an annotation/italic was stripped, so a separating space is re-added only
+    # when the source had whitespace there: at the start of this text, or trailing inside the
+    # previous element. Genius sometimes ends an annotation mid-word ("bro" + "ke"), with none.
+    if raw_item[:1].isspace():
+        return True
+    prev = item.previous_sibling
+    while prev is not None:
+        if isinstance(prev, Comment):
+            prev = prev.previous_sibling
+            continue
+        if prev.name is None:
+            return str(prev)[-1:].isspace()
+        if prev.name == "br":
+            return False
+        text = prev.get_text()
+        if text.strip() or prev.name in ("a", "i", "em", "b"):
+            return text[-1:].isspace()
+        # empty span/div (ad placeholders); keep looking back
+        prev = prev.previous_sibling
+    return False
+
+
 def insert_space_if_inline(lyrics):
     if len(lyrics) > 1 and lyrics[-1] != "\n":
         # This is an inline annotation, throw in a whitespace to compensate for the stripping
@@ -282,7 +406,8 @@ def genius_parser(input_soup):
             continue
 
         else:
-            stripped_item = str(item).strip()
+            raw_item = str(item)
+            stripped_item = raw_item.strip()
             if len(stripped_item) > 0:
                 # Implicitly trusting Genius not to go more than one parens deep to avoid having to do full-blown tokenization or whatever
                 if in_parens:
@@ -293,7 +418,12 @@ def genius_parser(input_soup):
                         in_parens = True
 
                 # If we're adding on to an existing line (e.g. because of an inline annotation followed by non-annotated lyrics), insert whitespace to compensate for stripping
-                if len(lyrics) > 1 and lyrics[-1] != "\n":
+                # Only when this text actually started with whitespace: Genius sometimes ends an annotation mid-word ("bro" + "ke").
+                if (
+                    len(lyrics) > 1
+                    and lyrics[-1] != "\n"
+                    and separated_by_whitespace(item, raw_item)
+                ):
                     lyrics += " "
                     pass
 

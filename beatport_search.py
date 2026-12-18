@@ -1,15 +1,27 @@
 import json
+import time
 from typing import Dict, List
 from urllib.parse import quote_plus
 
 from bs4 import BeautifulSoup
-import requests
 
-from stealth_driver import USER_AGENT
+from stealth_driver import create_stealth_driver
 
 
-SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": USER_AGENT})
+def get_beatport_page(url: str) -> str:
+    for _ in range(3):
+        driver = create_stealth_driver()
+        try:
+            driver.get(url)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                html = driver.page_source
+                if "__NEXT_DATA__" in html:
+                    return html
+                time.sleep(0.5)
+        finally:
+            driver.quit()
+    raise RuntimeError(f"Beatport challenge did not clear for {url}")
 
 
 def search_beatport(query: str) -> List[Dict]:
@@ -18,11 +30,7 @@ def search_beatport(query: str) -> List[Dict]:
 
     for _ in range(3):
         try:
-            response = SESSION.get(search_url, timeout=20)
-            if response.status_code != 200:
-                continue
-
-            soup = BeautifulSoup(response.text, "html.parser")
+            soup = BeautifulSoup(get_beatport_page(search_url), "html.parser")
             results = []
 
             script_tag = soup.find("script", {"id": "__NEXT_DATA__"})

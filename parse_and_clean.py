@@ -77,6 +77,9 @@ def parse_remixers(input: str) -> List[str]:
 def parse_mix(input: str) -> str:
     # "[Extended Mix]" or "(Radio Mix)" -> "Extended Mix" (title-cased), "" if none. \bmix skips "remix"
     mix = re.search(r"[\[(]([^\[\]()]*?\bmix)[\])]", input, re.IGNORECASE)
+    if not mix or mix.group(1).strip().lower() == "original mix":
+        # "Original Mix" just labels the plain version, so it stays out of titles and filenames
+        return ""
     return mix.group(1).strip().title() if mix else ""
 
 

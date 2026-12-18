@@ -1,20 +1,18 @@
 import argparse
 from dataclasses import dataclass
 import os
-from typing import List, Optional
+import re
+from typing import List
+from urllib.parse import parse_qs, urlparse
 
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support import expected_conditions
-from selenium.webdriver.support.wait import WebDriverWait
+import requests
 
 from file_metadata import set_album_artist, set_album_title, set_artist, set_song_title
-from stealth_driver import create_stealth_driver
 
 
-# Headless mode toggle - set to False to see the browser window
-# Note: This is not used in the test suite, there's another toggle in test_yt_music_metadata.py
-HEADLESS = True
+# The watch page is a browser document, and Google captchas that from
+# datacenter IPs. This innertube call returns the same byline.
+YT_MUSIC_CLIENT_VERSION = "1.20261213.16.00"
 
 
 @dataclass
@@ -26,70 +24,98 @@ class TrackMetadata:
     year: int | None
 
 
-def get_yt_music_metadata(
-    link: str, driver: Optional[webdriver.Chrome] = None
-) -> TrackMetadata:
-    import re
+def _text_from(node) -> str:
+    if "simpleText" in node:
+        return str(node["simpleText"]).strip()
+    if "runs" in node:
+        text = ""
+        for run in node["runs"]:
+            text = text + str(run.get("text", ""))
+        return text.strip()
+    if "text" in node:
+        return str(node["text"]).strip()
+    raise ValueError("No text in YouTube Music metadata")
 
-    # CSS selectors for the player bar metadata
-    TITLE_CSS = "ytmusic-player-bar yt-formatted-string.title"
-    BYLINE_LINK_CSS = "ytmusic-player-bar yt-formatted-string.byline a"
-    BYLINE_SPAN_CSS = "ytmusic-player-bar yt-formatted-string.byline span"
 
-    # Use provided driver or create a new one
-    driver_created = driver is None
-    if driver_created:
-        driver = create_stealth_driver(headless=HEADLESS)
+def _collect_playlist_videos(obj, found):
+    if isinstance(obj, dict):
+        renderer = obj.get("playlistPanelVideoRenderer")
+        if isinstance(renderer, dict):
+            found.append(renderer)
+        for value in obj.values():
+            _collect_playlist_videos(value, found)
+    elif isinstance(obj, list):
+        for item in obj:
+            _collect_playlist_videos(item, found)
 
-    assert driver is not None
-    driver.get(link)
 
-    # Wait for byline links to appear (waits out ads automatically)
-    wait = WebDriverWait(driver, 45)
-    wait.until(
-        expected_conditions.presence_of_element_located(
-            (By.CSS_SELECTOR, BYLINE_LINK_CSS)
-        )
+def _yt_music_video(video_id: str):
+    response = requests.post(
+        "https://music.youtube.com/youtubei/v1/next",
+        json={
+            "videoId": video_id,
+            "context": {
+                "client": {
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": YT_MUSIC_CLIENT_VERSION,
+                }
+            },
+        },
+        timeout=20,
     )
+    response.raise_for_status()
 
-    # Get basic metadata
-    title_element = driver.find_element(By.CSS_SELECTOR, TITLE_CSS)
-    raw_title = str(title_element.get_attribute("innerHTML")).strip()
+    found = []
+    _collect_playlist_videos(response.json(), found)
+    for video in found:
+        if video.get("videoId") == video_id:
+            return video
+    raise ValueError(f"No YouTube Music metadata for {video_id}")
 
-    # Get all artist/album links from the byline
-    all_links = driver.find_elements(By.CSS_SELECTOR, BYLINE_LINK_CSS)
+
+def get_yt_music_metadata(link: str) -> TrackMetadata:
+    video_ids = parse_qs(urlparse(link).query).get("v")
+    if not video_ids:
+        raise ValueError(f"No video id in {link}")
+    video = _yt_music_video(video_ids[0])
+
+    raw_title = _text_from(video["title"])
+    byline_runs = video["longBylineText"]["runs"]
+
+    # Byline links are the artist and album names. The other runs are the
+    # separators, the year, or view counts.
+    link_runs = []
+    other_runs = []
+    for run in byline_runs:
+        if "navigationEndpoint" in run:
+            link_runs.append(run)
+        else:
+            other_runs.append(run)
 
     # When album is present, it's usually the last link. With only one link,
     # youtube music often just shows the artist (views/likes, no album link).
-    if len(all_links) >= 2:
-        artist_links = all_links[:-1]
-        raw_album = str(all_links[-1].get_attribute("innerHTML")).strip()
+    if len(link_runs) >= 2:
+        artist_runs = link_runs[:-1]
+        raw_album = _text_from(link_runs[-1])
     else:
-        artist_links = all_links
+        artist_runs = link_runs
         raw_album = raw_title
 
     raw_artists = []
-    for artist_link in artist_links:
-        artist_name = str(artist_link.get_attribute("innerHTML")).strip()
+    for run in artist_runs:
+        artist_name = _text_from(run)
         # auto-generated YT Music topic channels show as "Artist - Topic"
         if artist_name.endswith(" - Topic"):
             artist_name = artist_name[: -len(" - Topic")]
         raw_artists.append(artist_name)
 
-    # Get year (search all spans for 4-digit year)
     year = None
-    all_spans = driver.find_elements(By.CSS_SELECTOR, BYLINE_SPAN_CSS)
-    for span in all_spans:
-        span_text = str(span.get_attribute("innerHTML")).strip()
-        year_match = re.search(r"\b(\d{4})\b", span_text)
+    for run in other_runs:
+        year_match = re.search(r"\b(\d{4})\b", _text_from(run))
         if year_match:
             year = int(year_match.group(1))
             break
 
-    if driver_created:
-        driver.close()
-
-    # Parse title and extract featured artists
     title, featured_artists, main_artist = _parse_title_and_featured(raw_title)
 
     # Determine artists based on whether we found featured artists in title
@@ -239,7 +265,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "-m",
         "--music",
-        help="Treat this as a YouTube music link (rather than e.g. a music video) and get the title, artist, and year from the webpage.",
+        help="Treat this as a YouTube music link (rather than e.g. a music video) and get the title, artist, and year.",
         action="store_true",
     )
 

@@ -103,16 +103,16 @@ class JuelzAllArtistsTests(TestCase):
         self.assertEqual(get_song_title(path), "Spiralling")
 
     def test_start_the_drama(self):
-        path = _path_for_title(self.work, "start the drama")
+        path = _path_for_title(self.work, "start the drama (intro)")
         self.assertEqual(get_album_artist(path), "Juelz")
         self.assertEqual(get_artist(path), "Juelz")
-        self.assertEqual(get_song_title(path), "start the drama")
+        self.assertEqual(get_song_title(path), "start the drama (intro)")
 
     def test_wakeup(self):
-        path = _path_for_title(self.work, "wakeup")
+        path = _path_for_title(self.work, "wakeup(crazy)")
         self.assertEqual(get_album_artist(path), "Juelz")
         self.assertEqual(get_artist(path), "Juelz; Angst")
-        self.assertEqual(get_song_title(path), "wakeup")
+        self.assertEqual(get_song_title(path), "wakeup(crazy)")
 
     def test_options(self):
         path = _path_for_title(self.work, "options")
@@ -212,16 +212,16 @@ class JuelzAllFeaturesTests(TestCase):
         self.assertEqual(get_song_title(path), "Spiralling")
 
     def test_start_the_drama(self):
-        path = _path_for_title(self.work, "start the drama")
+        path = _path_for_title(self.work, "start the drama (intro)")
         self.assertEqual(get_album_artist(path), "Juelz")
         self.assertEqual(get_artist(path), "Juelz")
-        self.assertEqual(get_song_title(path), "start the drama")
+        self.assertEqual(get_song_title(path), "start the drama (intro)")
 
     def test_wakeup(self):
-        path = _path_for_title(self.work, "wakeup (feat. Angst)")
+        path = _path_for_title(self.work, "wakeup(crazy) (feat. Angst)")
         self.assertEqual(get_album_artist(path), "Juelz")
         self.assertEqual(get_artist(path), "Juelz; Angst")
-        self.assertEqual(get_song_title(path), "wakeup (feat. Angst)")
+        self.assertEqual(get_song_title(path), "wakeup(crazy) (feat. Angst)")
 
     def test_options(self):
         path = _path_for_title(self.work, "options (feat. Hex Cougar, Adam Fadi)")

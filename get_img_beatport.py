@@ -2,21 +2,18 @@ import re
 
 import requests
 
-from stealth_driver import USER_AGENT
+from beatport_search import get_beatport_page
 
 
 REQUEST_TIMEOUT = 20
 
 
 def get_image_beatport(link: str) -> bytes:
-    response = requests.get(
-        link, headers={"User-Agent": USER_AGENT}, timeout=REQUEST_TIMEOUT
-    )
-    response.raise_for_status()
+    html = get_beatport_page(link)
 
     match = re.search(
         r'property="og:image" content="(https://geo-media\.beatport\.com/[^"]+)"',
-        response.text,
+        html,
     )
     if not match:
         raise ValueError("Could not find Beatport artwork in page")

@@ -15,6 +15,7 @@ from selenium.common.exceptions import TimeoutException
 from art_search import search_cover_art_by_text
 from agentic_art_selector import pick_art_agentic
 from artists_features import ArtistsAndFeatures, find_artists_and_features
+from cover_art_select import choose_best_cover_art
 from file_metadata import (
     NoTagError,
     clear_cover_art,
@@ -371,12 +372,9 @@ def process_dir(
             elif agentic:
                 chosen_art = album.art_choices[pick_art_agentic(album.art_choices)]
             else:
-                # imported here so agentic mode works on machines without tkinter
-                from art_selector import CoverArtSelector
-
-                print(f"Opening cover art selector for {album.title}...", flush=True)
-                selector = CoverArtSelector(album.art_choices)
-                chosen_art = album.art_choices[selector.show_selection_window()]
+                choice = choose_best_cover_art(album.art_choices)
+                print(f"Chose cover art: {choice.reason}", flush=True)
+                chosen_art = album.art_choices[choice.index]
 
         for track in album.tracks:
             title_with_features = format_title(

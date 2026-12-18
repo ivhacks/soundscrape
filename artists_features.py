@@ -1,9 +1,8 @@
-import os
 import re
 
-from openai import OpenAI
 from pydantic import BaseModel
-import yaml
+
+from ai_client import chat_parse, web_search
 
 
 def search_prompt(artist: str, song_title: str) -> str:
@@ -88,45 +87,17 @@ class ArtistsAndFeatures:
         self.features = features
 
 
-def _get_grok_client() -> OpenAI:
-    with open(os.environ.get("SOUNDSCRAPE_SECRETS_PATH", "secrets.yaml"), "r") as f:
-        config = yaml.safe_load(f)
-        xai_api_key = config["xai_api_key"]
-
-    return OpenAI(api_key=xai_api_key, base_url="https://api.x.ai/v1", timeout=180)
-
-
 def find_artists_and_features(artist: str, song_title: str) -> ArtistsAndFeatures:
-    client = _get_grok_client()
-
     prompt = search_prompt(artist, song_title)
-
-    response = client.responses.create(
-        model="grok-4.5",
-        input=prompt,
-        tools=[{"type": "web_search"}],
-    )
-    response_text = response.output_text
-    if not response_text:
-        raise ValueError("No response from Grok API")
-    response_text = artists_line_from_response(response_text)
+    response_text = artists_line_from_response(web_search(prompt))
     print(response_text)
 
-    # retry structure parse only (cheap); never re-run web_search
+    # retry structure parse only (cheap); never re-run web search
     last_err: Exception | None = None
     for _ in range(3):
         try:
             prompt = structure_prompt(artist, song_title, response_text)
-
-            completion = client.beta.chat.completions.parse(
-                model="grok-3-mini",
-                messages=[{"role": "user", "content": prompt}],
-                response_format=ArtistsAndFeaturesTemplate,
-            )
-
-            parsed = completion.choices[0].message.parsed
-            if not isinstance(parsed, ArtistsAndFeaturesTemplate):
-                raise ValueError("Invalid response format from Grok API")
+            parsed = chat_parse(prompt, ArtistsAndFeaturesTemplate)
             if not parsed.artists:
                 raise ValueError("empty artists list from structure parse")
 

@@ -35,28 +35,8 @@ def upload_litterbox(image_bytes: bytes) -> str:
     return url
 
 
-def upload_uguu(image_bytes: bytes) -> str:
-    response = requests.post(
-        "https://uguu.se/upload",
-        files={"files[]": ("image.jpg", BytesIO(image_bytes), "image/jpeg")},
-        timeout=30,
-    )
-    if response.status_code != 200:
-        raise Exception(
-            f"Failed to upload image: {response.status_code} - {response.text}"
-        )
-    data = response.json()
-    if not data.get("success"):
-        raise Exception(f"Failed to upload image: {data}")
-    url = data["files"][0]["url"]
-    if not url.startswith("http"):
-        raise Exception(f"Failed to upload image: {url}")
-    return url
-
-
 UPLOADERS = [
     upload_litterbox,
-    upload_uguu,
 ]
 
 

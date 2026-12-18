@@ -9,7 +9,6 @@ from temp_host import (
     scale_down_image,
     upload_litterbox,
     upload_temp_image,
-    upload_uguu,
 )
 
 
@@ -22,18 +21,6 @@ class TempHostTests(TestCase):
         with open(IMAGE_PATH, "rb") as f:
             original_image = f.read()
         url = upload_litterbox(scale_down_image(original_image))
-
-        self.assertIsInstance(url, str)
-        self.assertTrue(url.startswith("https://"))
-
-        response = requests.get(url, timeout=30)
-        self.assertEqual(response.status_code, 200)
-        self.assertLessEqual(image_difference(original_image, response.content), 2)
-
-    def test_upload_uguu(self):
-        with open(IMAGE_PATH, "rb") as f:
-            original_image = f.read()
-        url = upload_uguu(scale_down_image(original_image))
 
         self.assertIsInstance(url, str)
         self.assertTrue(url.startswith("https://"))

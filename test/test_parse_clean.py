@@ -256,6 +256,12 @@ class ParseRemixTests(TestCase):
         self.assertEqual(parse_remixers(input_title), ["Tiesto"])
         self.assertEqual(parse_features(input_title), ["Foxes"])
 
+    def test_original_mix_dropped(self):
+        self.assertEqual(parse_mix("Nightcall (Original Mix)"), "")
+        self.assertEqual(parse_mix("Nightcall [original mix]"), "")
+        self.assertEqual(parse_mix("Nightcall [Extended Mix]"), "Extended Mix")
+        self.assertEqual(parse_mix("Nightcall (Club Mix)"), "Club Mix")
+
     def test_no_remix(self):
         input_title = "Downfall (feat. Lexi Norton)"
         self.assertEqual(parse_remixers(input_title), [])

@@ -134,9 +134,9 @@ class IntegrationTests(TestCase):
             "Knock2; Lauren LaRue",
         )
 
-        self.assertEqual(get_song_title(os.path.join(self.out_dir, "party!.flac")), "party!")
+        self.assertEqual(get_song_title(os.path.join(self.out_dir, "party! (dance alone).flac")), "party! (dance alone)")
         self.assertEqual(
-            get_artist(os.path.join(self.out_dir, "party!.flac")).lower(),
+            get_artist(os.path.join(self.out_dir, "party! (dance alone).flac")).lower(),
             "knock2; riovaz; cade clair",
         )
 

@@ -10,21 +10,31 @@ from spoti import get_art_url, get_token
 MAX_NUM_THUMBNAILS = 5
 
 
-def search_cover_art_by_text(artist: str, title: str, album: bool = False) -> bytes:
+def search_cover_art_by_text(
+    artist: str, title: str, album: bool = False, remix: bool = False
+) -> bytes:
     token = get_token()
 
     if album:
         try:
-            art_url = get_art_url(token, title, artist, single=False, is_album=False)
+            art_url = get_art_url(
+                token, title, artist, single=False, is_album=False, remix=remix
+            )
         except ValueError:
             # Maybe it was actually a single
-            art_url = get_art_url(token, title, artist, single=True, is_album=False)
+            art_url = get_art_url(
+                token, title, artist, single=True, is_album=False, remix=remix
+            )
     else:
         try:
-            art_url = get_art_url(token, title, artist, single=True, is_album=False)
+            art_url = get_art_url(
+                token, title, artist, single=True, is_album=False, remix=remix
+            )
         except ValueError:
             # Maybe it was actually an album
-            art_url = get_art_url(token, title, artist, single=False, is_album=False)
+            art_url = get_art_url(
+                token, title, artist, single=False, is_album=False, remix=remix
+            )
 
     # the api only lists up to 640x640. i.scdn.co ids are ab67616d (album cover) + a size
     # code: 0000b273 = 640, 00001e02 = 300, 00004851 = 64, 000082c1 = original upload.

@@ -286,11 +286,13 @@ def process_dir(
 
         def fetch_text_art(album):
             search_as_album = len(album.tracks) > 1
+            track = album.tracks[0]
             try:
                 return search_cover_art_by_text(
                     ", ".join(album.artists),
-                    album.tracks[0].title,
+                    track.title,
                     search_as_album,
+                    remix=bool(track.remixers),
                 )
             except (ValueError, requests.Timeout) as e:
                 # spotify doesn't have everything (bandcamp-only singles etc) and
@@ -319,10 +321,14 @@ def process_dir(
         for album, searched_art, soundcloud_art in zip(
             albums_list, text_arts, soundcloud_arts
         ):
-            # soundcloud before spotify: when there's no embedded art the first
-            # choice seeds the reverse image search, and soundcloud has remixes and
-            # free downloads spotify doesn't
-            for art in [soundcloud_art, searched_art]:
+            # first choice seeds reverse image search. remixes: soundcloud first
+            # (uploads spotify lacks). everything else: spotify first so a remixes
+            # ep can't poison the candidate pool for the original release.
+            if album.tracks and album.tracks[0].remixers:
+                ordered = [soundcloud_art, searched_art]
+            else:
+                ordered = [searched_art, soundcloud_art]
+            for art in ordered:
                 if art is None:
                     continue
                 album.art_choices.append(art)
@@ -405,7 +411,14 @@ def process_dir(
             elif agentic:
                 chosen_art = album.art_choices[pick_art_agentic(album.art_choices)]
             else:
-                choice = choose_best_cover_art(album.art_choices)
+                track = album.tracks[0]
+                choice = choose_best_cover_art(
+                    album.art_choices,
+                    artist="; ".join(album.artists),
+                    title=track.title,
+                    album=album.title,
+                    remix=bool(track.remixers),
+                )
                 print(f"Chose cover art: {choice.reason}", flush=True)
                 chosen_art = album.art_choices[choice.index]
 

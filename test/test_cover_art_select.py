@@ -302,3 +302,58 @@ class CoverArtSelectTests(TestCase):
         self.assertIn("Candidate 3: 1024x1024, 1039273 bytes", blob)
         self.assertIn("Candidate 4: 1200x1200, 990539 bytes", blob)
         self.assertIn("Candidate 5: 960x1200, 2505722 bytes", blob)
+
+    def test_prompt_rejects_remixes_cover_for_non_remix_track(self):
+        raw = _image("1.png")
+        image = Image.open(BytesIO(raw))
+        candidates = [Candidate(0, raw, image.width, image.height)]
+        blob = _text_blob(
+            build_cover_prompt_parts(
+                candidates,
+                artist="Zedd",
+                title="Clarity",
+                album="Clarity",
+                remix=False,
+            )
+        )
+        self.assertIn("Track: Clarity", blob)
+        self.assertIn("Artist: Zedd", blob)
+        self.assertIn("Album: Clarity", blob)
+        self.assertIn("This track is NOT a remix", blob)
+        self.assertIn("REMIXES", blob)
+        self.assertNotIn("This track IS a remix", blob)
+
+    def test_prompt_prefers_remixes_cover_for_remix_track(self):
+        raw = _image("1.png")
+        image = Image.open(BytesIO(raw))
+        candidates = [Candidate(0, raw, image.width, image.height)]
+        blob = _text_blob(
+            build_cover_prompt_parts(
+                candidates,
+                artist="Zedd",
+                title="Clarity",
+                album="Clarity (Remixes)",
+                remix=True,
+            )
+        )
+        self.assertIn("This track IS a remix", blob)
+        self.assertIn("Prefer the remix-release cover", blob)
+        self.assertNotIn("This track is NOT a remix", blob)
+
+    def test_choose_best_passes_release_context_to_vision(self):
+        images = [_image("1_low_res_300x300.png"), _image("1.png")]
+        with patch(
+            "cover_art_select.vision_parse",
+            return_value=_pick(1, True, "original album cover"),
+        ) as parse:
+            choice = choose_best_cover_art(
+                images,
+                artist="Zedd",
+                title="Clarity",
+                album="Clarity",
+                remix=False,
+            )
+        self.assertEqual(choice.index, 1)
+        blob = _text_blob(parse.call_args.args[0])
+        self.assertIn("Track: Clarity", blob)
+        self.assertIn("This track is NOT a remix", blob)

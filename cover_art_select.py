@@ -99,7 +99,13 @@ def preview_for_vision(image_bytes: bytes) -> tuple[bytes, str]:
     return buf.getvalue(), "png"
 
 
-def build_cover_prompt_parts(candidates: list[Candidate]) -> list:
+def build_cover_prompt_parts(
+    candidates: list[Candidate],
+    artist: str = "",
+    title: str = "",
+    album: str = "",
+    remix: bool = False,
+) -> list:
     intro = (
         "These are candidate album covers. "
         "Pick the real cover with the highest resolution AND the highest visual quality. "
@@ -109,6 +115,19 @@ def build_cover_prompt_parts(candidates: list[Candidate]) -> list:
         "and it is worse than a sharp smaller file. "
         "Heavy compression, watermarks, borders, and bad crops lose when a cleaner cover is in the list.\n"
     )
+    if artist or title or album:
+        intro += f"Track: {title}\nArtist: {artist}\nAlbum: {album}\n"
+    if remix:
+        intro += (
+            "This track IS a remix. Prefer the remix-release cover "
+            "(including covers labeled Remixes) over the original album cover.\n"
+        )
+    else:
+        intro += (
+            "This track is NOT a remix. Reject remix-edition covers "
+            "(for example anything labeled REMIXES or clearly a remix compilation) "
+            "when the original album cover is in the list.\n"
+        )
     for candidate in candidates:
         intro += (
             f"Candidate {candidate.index}: {candidate.width}x{candidate.height}, "
@@ -129,7 +148,13 @@ def build_cover_prompt_parts(candidates: list[Candidate]) -> list:
     return parts
 
 
-def choose_best_cover_art(images: list[bytes]) -> CoverArtChoice:
+def choose_best_cover_art(
+    images: list[bytes],
+    artist: str = "",
+    title: str = "",
+    album: str = "",
+    remix: bool = False,
+) -> CoverArtChoice:
     candidates = _load_candidates(images)
     if not candidates:
         raise ValueError("no valid cover art candidates")
@@ -148,7 +173,12 @@ def choose_best_cover_art(images: list[bytes]) -> CoverArtChoice:
         return CoverArtChoice(only.index, "only usable candidate")
 
     try:
-        pick = vision_parse(build_cover_prompt_parts(pool), CoverArtPick)
+        pick = vision_parse(
+            build_cover_prompt_parts(
+                pool, artist=artist, title=title, album=album, remix=remix
+            ),
+            CoverArtPick,
+        )
     except Exception:
         fallback = _highest_resolution(pool)
         return CoverArtChoice(fallback.index, "vision failed, used highest resolution")

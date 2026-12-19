@@ -81,7 +81,28 @@ def search_for_artist(token, artist_name):
     return json_result
 
 
-def get_art_url(token, title: str, artist: str, single: bool, is_album: bool) -> str:
+def is_remix_release_name(name: str) -> bool:
+    return "remix" in name.lower()
+
+
+def pick_album_from_tracks(tracks, single: bool, remix: bool):
+    # spotify types EPs as "single", so "Clarity (Remixes)" beats the real Clarity
+    # album whenever we ask for single art. skip remix releases unless this track
+    # actually is a remix.
+    wanted_type = "single" if single else "album"
+    for track in tracks:
+        album = track.get("album")
+        if album.get("album_type") != wanted_type:
+            continue
+        if not remix and is_remix_release_name(album.get("name", "")):
+            continue
+        return album
+    return None
+
+
+def get_art_url(
+    token, title: str, artist: str, single: bool, is_album: bool, remix: bool = False
+) -> str:
     if single and is_album:
         raise ValueError("Cannot have both single_release and is_album set to True")
 
@@ -103,8 +124,11 @@ def get_art_url(token, title: str, artist: str, single: bool, is_album: bool) ->
                 albums = json_result.get("albums").get("items")
 
                 for album in albums:
-                    if album.get("album_type") == "album":
-                        return album.get("images")[0]["url"]
+                    if album.get("album_type") != "album":
+                        continue
+                    if not remix and is_remix_release_name(album.get("name", "")):
+                        continue
+                    return album.get("images")[0]["url"]
 
                 raise ValueError(
                     f"Couldn't find an album by '{current_artist}' entitled '{title}'"
@@ -124,32 +148,16 @@ def get_art_url(token, title: str, artist: str, single: bool, is_album: bool) ->
                         f"No track found for '{title}' by '{current_artist}'"
                     )
 
-                selected_album = None
-
-                if single:  # We're looking for the single cover art
-                    for track in tracks:
-                        album = track.get("album")
-                        if album.get("album_type") == "single":
-                            selected_album = album
-                            break
-                    if selected_album is None:
+                selected_album = pick_album_from_tracks(tracks, single, remix)
+                if selected_album is None:
+                    if single:
                         raise ValueError(
                             f"Couldn't find a single by '{current_artist}' called '{title}'"
                         )
+                    raise ValueError(
+                        f"Couldn't find an album by '{current_artist}' containing track '{title}'"
+                    )
 
-                else:  # We're looking for the cover art of the album containing this track
-                    for track in tracks:
-                        album = track.get("album")
-                        if album.get("album_type") == "album":
-                            selected_album = album
-                            break
-
-                    if selected_album is None:
-                        raise ValueError(
-                            f"Couldn't find an album by '{current_artist}' containing track '{title}'"
-                        )
-
-                assert selected_album is not None
                 images = selected_album.get("images")
                 return images[0]["url"]
 

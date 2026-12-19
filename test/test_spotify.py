@@ -5,7 +5,52 @@ import pytest
 import requests
 
 from img_diff import image_difference
-from spoti import format_compact, get_art_url, get_token, tool_search_spotify
+from spoti import (
+    format_compact,
+    get_art_url,
+    get_token,
+    is_remix_release_name,
+    pick_album_from_tracks,
+    tool_search_spotify,
+)
+
+
+def _track(album_name, album_type):
+    return {
+        "name": "Clarity (feat. Foxes)",
+        "album": {
+            "name": album_name,
+            "album_type": album_type,
+            "images": [{"url": f"https://example.com/{album_name}.jpg"}],
+        },
+    }
+
+
+class SpotifyAlbumPickTests(TestCase):
+    def test_remix_release_name_detects_remixes_ep(self):
+        self.assertTrue(is_remix_release_name("Clarity (Remixes)"))
+        self.assertTrue(is_remix_release_name("CLARITY REMIXES"))
+        self.assertFalse(is_remix_release_name("Clarity"))
+        self.assertFalse(is_remix_release_name("Clarity (Deluxe Edition)"))
+
+    def test_non_remix_skips_remixes_single(self):
+        tracks = [
+            _track("Clarity (Remixes)", "single"),
+            _track("Clarity (BUNT. Remix) [feat. Foxes] - Single", "single"),
+            _track("Clarity", "album"),
+        ]
+        picked = pick_album_from_tracks(tracks, single=True, remix=False)
+        self.assertIsNone(picked)
+        picked_album = pick_album_from_tracks(tracks, single=False, remix=False)
+        self.assertEqual(picked_album["name"], "Clarity")
+
+    def test_remix_keeps_remixes_single(self):
+        tracks = [
+            _track("Clarity (Remixes)", "single"),
+            _track("Clarity", "album"),
+        ]
+        picked = pick_album_from_tracks(tracks, single=True, remix=True)
+        self.assertEqual(picked["name"], "Clarity (Remixes)")
 
 
 @pytest.mark.xdist_group(name="spotify")
@@ -26,6 +71,23 @@ class SpotifyTests(TestCase):
         actual = requests.get(url).content
         delta = image_difference(expected, actual)
         self.assertLessEqual(delta, 2, f"Expected <= 2, got {delta}")
+
+    def test_zedd_clarity_avoids_remixes_ep(self):
+        try:
+            url = get_art_url(
+                self.token, "Clarity", "Zedd", single=True, is_album=False, remix=False
+            )
+        except ValueError:
+            url = get_art_url(
+                self.token, "Clarity", "Zedd", single=False, is_album=False, remix=False
+            )
+        actual = requests.get(url).content
+        with open("test/test_art/zedd_clarity.jpg", "rb") as f:
+            expected = f.read()
+        with open("test/test_art/zedd_clarity_remixes.jpg", "rb") as f:
+            remixes = f.read()
+        self.assertLessEqual(image_difference(expected, actual), 2)
+        self.assertGreaterEqual(image_difference(remixes, actual), 10)
 
     def test_hold_my_hand_single(self):
         # Do get single art, should get hold my hand specific art

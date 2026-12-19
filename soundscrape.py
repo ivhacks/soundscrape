@@ -17,6 +17,7 @@ import requests
 from selenium.common.exceptions import TimeoutException
 
 from agentic_art_selector import pick_art_agentic
+from album_search import identify_album
 from art_search import search_cover_art_by_text
 from artists_features import ArtistsAndFeatures, find_artists_and_features
 from cover_art_select import choose_best_cover_art
@@ -93,6 +94,7 @@ class Track:
     remixers: List[str]
     mix: str  # e.g. "Extended Mix"
     filepath: str
+    album_was_missing: bool
 
     def __repr__(self):
         if self.features:
@@ -137,17 +139,19 @@ def process_dir(
             filepath = os.path.join(output_dir, filename)
             artist = get_artist(filepath)
             title = get_song_title(filepath)
+            album_was_missing = False
             try:
                 album_name = get_album_title(filepath)
             except NoTagError:
                 # singles often ship with no album tag, and a single's album is its title
+                album_was_missing = True
                 album_name = clean_title(title)
                 set_album_title(filepath, album_name)
             print(f"{artist} - {title} ({album_name})")
-            files.append((filepath, artist, title, album_name))
+            files.append((filepath, artist, title, album_name, album_was_missing))
 
     def resolve_file(item):
-        filepath, artist, title, album_name = item
+        filepath, artist, title, album_name, album_was_missing = item
         cleaned_title = clean_title(title)
         parsed_artists = parse_artists(artist)
         parsed_features = parse_features(title)
@@ -168,6 +172,7 @@ def process_dir(
         return (
             filepath,
             album_name,
+            album_was_missing,
             cleaned_title,
             parse_version(title),
             parse_remixers(title),
@@ -182,6 +187,7 @@ def process_dir(
     for (
         filepath,
         album_name,
+        album_was_missing,
         cleaned_title,
         version,
         remixers,
@@ -208,6 +214,7 @@ def process_dir(
                 remixers=remixers,
                 mix=mix,
                 filepath=filepath,
+                album_was_missing=album_was_missing,
             )
         )
 
@@ -423,6 +430,25 @@ def process_dir(
             set_song_title(new_filepath, title_with_features)
             if track.remixers:
                 set_remixer(new_filepath, "; ".join(track.remixers))
+
+            needs_year = False
+            try:
+                get_year(new_filepath)
+            except NoTagError:
+                needs_year = True
+
+            if not skip_web and (needs_year or track.album_was_missing):
+                try:
+                    info = identify_album(", ".join(track.artists), track.title)
+                    if needs_year:
+                        set_year(new_filepath, info.year)
+                    if track.album_was_missing:
+                        set_album_title(new_filepath, info.title)
+                except ValueError as e:
+                    print(
+                        f"WARNING: album/year lookup skipped for {title_with_features}. ({e})",
+                        flush=True,
+                    )
 
             if embed_lyrics:
                 print(

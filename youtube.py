@@ -7,7 +7,13 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from file_metadata import set_album_artist, set_album_title, set_artist, set_song_title
+from file_metadata import (
+    set_album_artist,
+    set_album_title,
+    set_artist,
+    set_song_title,
+    set_year,
+)
 
 
 # The watch page is a browser document, and Google captchas that from
@@ -232,7 +238,8 @@ def process_link(link: str, cover_art: bool = False, music: bool = False):
         set_artist(newly_downloaded_file, metadata.artists[0])
         set_album_artist(newly_downloaded_file, metadata.artists[0])
         set_album_title(newly_downloaded_file, metadata.album)
-        # TODO: Add year support when metadata.year is available
+        if metadata.year is not None:
+            set_year(newly_downloaded_file, metadata.year)
 
         # Search from back to front for "." indicating file extension
         # Front to back doesn't work if the title contains e.g. "producer ft. vocalist"

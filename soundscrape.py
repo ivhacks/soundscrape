@@ -595,6 +595,7 @@ def print_usage():
     print(
         "       soundscrape --dump-metadata <file> --out-json <json> [--art-out <image>]"
     )
+    print("       soundscrape --strip <file.mp3|file.flac|dir>")
     print("       optional: --all-artists  or  --all-features")
     print("       optional: --agentic (pick cover art on stdin, no GUI)")
     print("       optional: --no-art-select (highest resolution cover, no GUI)")
@@ -801,6 +802,88 @@ def dump_metadata(path, out_json, art_out):
     return 0
 
 
+def strip_all_metadata(path):
+    audio = MutagenFile(path)
+    if audio is None:
+        raise MutagenError(f"could not read audio file: {path}")
+    # flac pictures live outside vorbis comments, so delete() alone leaves cover art
+    if hasattr(audio, "clear_pictures"):
+        audio.clear_pictures()
+        audio.save()
+    audio.delete()
+
+
+def strip_file(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext != ".mp3" and ext != ".flac":
+        print_json(
+            {"error": "unsupported_or_corrupt", "message": "unsupported file type"}
+        )
+        return 4
+
+    if not os.path.isfile(path):
+        print_json(
+            {"error": "unsupported_or_corrupt", "message": "could not read audio file"}
+        )
+        return 4
+
+    info = audio_format_and_duration(path)
+    if info is None:
+        print_json(
+            {"error": "unsupported_or_corrupt", "message": "could not read audio file"}
+        )
+        return 4
+
+    artist = tag_or_none(path, get_artist)
+    title = tag_or_none(path, get_song_title)
+    if blank(artist):
+        artist = None
+    if blank(title):
+        title = None
+
+    missing = []
+    if artist is None:
+        missing.append("artist")
+    if title is None:
+        missing.append("title")
+    if missing:
+        print_json({"error": "no_tags", "message": "missing " + " and ".join(missing)})
+        return 3
+
+    assert artist is not None
+    assert title is not None
+    new_name = sanitize_filename(artist + " - " + title) + ext
+    new_path = os.path.join(os.path.dirname(path), new_name)
+    if new_path != path and os.path.exists(new_path):
+        print_json(
+            {
+                "error": "filename_collision",
+                "message": "destination already exists: " + new_name,
+            }
+        )
+        return 5
+
+    strip_all_metadata(path)
+
+    if new_path != path:
+        os.rename(path, new_path)
+
+    return 0
+
+
+def strip_path(path):
+    if os.path.isdir(path):
+        for name in os.listdir(path):
+            if not name.lower().endswith((".mp3", ".flac")):
+                continue
+            code = strip_file(os.path.join(path, name))
+            if code != 0:
+                return code
+        return 0
+
+    return strip_file(path)
+
+
 def cli(argv):
     if "--help" in argv or "-h" in argv:
         print_usage()
@@ -822,6 +905,12 @@ def cli(argv):
             return 1
         create_noaudio_files(argv[1], argv[2])
         return 0
+
+    if len(argv) >= 1 and argv[0] == "--strip":
+        if len(argv) != 2:
+            print("Usage: soundscrape --strip <file.mp3|file.flac|dir>")
+            return 1
+        return strip_path(argv[1])
 
     credit_mode = "default"
     agentic = False

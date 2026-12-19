@@ -779,6 +779,7 @@ class OfflineCliFlagTests(TestCase):
         )
         self.assertIn("--apply-metadata", result.stdout)
         self.assertIn("--dump-metadata", result.stdout)
+        self.assertIn("--strip", result.stdout)
         self.assertIn("--no-lyrics", result.stdout)
         self.assertIn("--no-art-select", result.stdout)
 

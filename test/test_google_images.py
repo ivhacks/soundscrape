@@ -1,5 +1,6 @@
 from io import BytesIO
 from unittest import TestCase
+from unittest.mock import patch
 
 from PIL import Image
 import pytest
@@ -27,6 +28,25 @@ class GoogleImagesTests(TestCase):
             self.assertIsInstance(result, str)
             self.assertGreaterEqual(len(result), 9)
             self.assertTrue(result.startswith("http"))
+
+    def test_search_google_images_uploads_then_searches(self):
+        image_path = "test/test_art/knock2_nolimit.jpg"
+        uploaded_url = "https://img.soundslurp.com/t/abc.jpg"
+        lens_urls = ["https://open.spotify.com/album/1", "https://x.com/a/status/2"]
+
+        with (
+            patch(
+                "google_images_search.upload_temp_image", return_value=uploaded_url
+            ) as upload,
+            patch(
+                "google_images_search.serpapi_reverse_image", return_value=lens_urls
+            ) as reverse,
+        ):
+            results = search_google_images(image_path)
+
+        upload.assert_called_once_with(image_path)
+        reverse.assert_called_once_with(uploaded_url, num_results=1000)
+        self.assertEqual(results, lens_urls)
 
     def test_upload_temp_image(self):
         image_path = "test/test_art/knock2_nolimit.jpg"

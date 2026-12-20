@@ -392,8 +392,8 @@ class TestAlbumSearch(Stage):
 #         run(WORKER, IMAGE, "pytest -xvs test/test_google_images.py::GoogleImagesTests::test_google_images")
 
 #     @staticmethod
-#     def task_litterbox_upload():
-#         run(WORKER, IMAGE, "pytest -xvs test/test_google_images.py::GoogleImagesTests::test_litterbox_upload")
+#     def task_upload_temp_image():
+#         run(WORKER, IMAGE, "pytest -xvs test/test_google_images.py::GoogleImagesTests::test_upload_temp_image")
 
 #     @staticmethod
 #     def task_serpapi_reverse_image():
@@ -1111,7 +1111,7 @@ class TestAlbumSearch(Stage):
 #     TestGetImg.task_genius_dance_or_dead_song()
 #     TestGetImg.task_threads_nolimit_post()
 #     TestGoogleImages.task_google_images()
-#     TestGoogleImages.task_litterbox_upload()
+#     TestGoogleImages.task_upload_temp_image()
 #     TestGoogleImages.task_serpapi_reverse_image()
 #     TestGoogleImages.task_serpapi_two_results()
 #     TestGoogleImages.task_serpapi_ten_results()
